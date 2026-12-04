@@ -21,6 +21,10 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
 - **Surah banner** as in the printed mushaf: an ornamental frame one line tall, the
   calligraphic name in its cartouche, the place of revelation and the number of
   verses in its roundels; then the Bismillah line.
+- **Surah and juz lists**: the surahs are grouped under Juz 1–10, 11–20, 21–25,
+  26–28 and 29–30, each under the juz it starts in; the juz tiles are grouped
+  under Juz 1–10, 11–20 and 21–30 and show the juz's first verse on one line that
+  fades out at its left end when it is too long for the tile.
 - **Word by word**: the English meaning and/or the transliteration under each word,
   or in a tooltip on hover.
 - **Verse translations** under each page (optional), with footnotes and a copy

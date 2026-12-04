@@ -5,11 +5,12 @@ use std::sync::mpsc::Receiver;
 
 use egui::{Color32, ColorImage, CornerRadius, FontId, Mesh, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, pos2, vec2};
 use quran_core::api::{Chapter, Juz};
-use quran_core::lists::{chapter_matches, find_chapter};
+use quran_core::lists::{SURAH_GROUPS, chapter_matches, find_chapter, juz_of};
 use quran_core::parse::{self, VerseSpan};
 use quran_core::view::{Location, View};
 
 use crate::glyphs::Palette;
+use crate::juz_start::JuzStarts;
 use crate::kit;
 use crate::reader::{COLUMN_PAD, Env};
 use crate::sheet::{self, Request, Sprite, Text};
@@ -35,6 +36,7 @@ pub struct Lists {
     names: Option<Names>,
     names_job: Option<Receiver<NamesJob>>,
     names_failed: bool,
+    starts: JuzStarts,
 }
 
 /// The content column, scrolling inside `ui`, as a child to lay widgets out in.
@@ -98,6 +100,7 @@ impl Lists {
     pub fn release(&mut self) {
         self.names = None;
         self.names_job = None;
+        self.starts.release();
     }
 
     /// Draw the Arabic names once the text font and the chapter list are there.
@@ -163,17 +166,52 @@ impl Lists {
                 });
             }
             let names = self.names.as_ref();
-            grid(ui, shown.len(), |_| 62.0, |ui, i, rect| {
-                let chapter = shown[i];
-                let response = ui.interact(rect, ui.scope_id().with(("surah", chapter.id)), Sense::click());
-                surah_card(ui, env, rect, chapter, names, response.hovered());
-                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    open = Some(View::surah(chapter.id).at(None));
+            for (title, members) in surah_groups(env, &shown) {
+                if let Some(title) = title {
+                    heading(ui, env, &title);
                 }
-            });
+                grid(ui, members.len(), |_| 62.0, |ui, i, rect| {
+                    let chapter = members[i];
+                    let response = ui.interact(rect, ui.scope_id().with(("surah", chapter.id)), Sense::click());
+                    surah_card(ui, env, rect, chapter, names, response.hovered());
+                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        open = Some(View::surah(chapter.id).at(None));
+                    }
+                });
+            }
         });
         open
     }
+}
+
+/// A group's title, small and capitalised like the search results' groups.
+fn heading(ui: &mut Ui, env: &Env<'_>, title: &str) {
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(title.to_uppercase()).size(12.0).color(env.colors.muted));
+    ui.add_space(8.0);
+}
+
+/// "Juz 1–10" for the ajzāʾ `from..=to`.
+fn juz_run(from: u8, to: u8) -> String {
+    format!("Juz {from}–{to}")
+}
+
+/// The surahs in the runs of ajzāʾ they start in; one untitled group while the ajzāʾ are not known.
+fn surah_groups<'a>(env: &Env<'_>, shown: &[&'a Chapter]) -> Vec<(Option<String>, Vec<&'a Chapter>)> {
+    if env.juzs.is_empty() {
+        return vec![(None, shown.to_vec())];
+    }
+    let mut first = 1;
+    SURAH_GROUPS
+        .iter()
+        .map(|&last| {
+            let members = shown.iter().copied().filter(|c| (first..=last).contains(&juz_of(env.juzs, c.id, 1).unwrap_or(1))).collect();
+            let title = juz_run(first, last);
+            first = last + 1;
+            (Some(title), members)
+        })
+        .filter(|(_, members): &(_, Vec<_>)| !members.is_empty())
+        .collect()
 }
 
 /// number | name ... Arabic name, with the translated name and verse count on a second line.
@@ -212,24 +250,38 @@ fn surah_card(ui: &Ui, env: &Env<'_>, rect: Rect, chapter: &Chapter, names: Opti
 
 const JUZ_TITLE: f32 = 44.0;
 const JUZ_ROW: f32 = 26.0;
+const JUZ_VERSE: f32 = 34.0;
+const JUZ_GROUPS: [(u8, u8); 3] = [(1, 10), (11, 20), (21, 30)];
 
-/// The juz list: each juz with the verse ranges of its surahs.
-pub fn juzs(ui: &mut Ui, env: &Env<'_>, loading: bool, error: Option<&str>, retry: &mut bool) -> Option<Location> {
-    let mut open = None;
-    column(ui, env, |ui| {
-        *retry |= status(ui, env, loading, error, "juz");
-        let ranges: Vec<Vec<(u16, VerseSpan)>> = env.juzs.iter().map(|j| parse::juz_mapping(&j.verse_mapping)).collect();
-        let height = |i: usize| JUZ_TITLE + ranges[i].len() as f32 * JUZ_ROW + 10.0;
-        grid(ui, env.juzs.len(), height, |ui, i, rect| {
-            if let Some(to) = juz_card(ui, env, rect, &env.juzs[i], &ranges[i]) {
-                open = Some(to);
+impl Lists {
+    /// The juz list: each juz with its first verse and the verse ranges of its surahs.
+    pub fn juzs(&mut self, ui: &mut Ui, env: &mut Env<'_>, loading: bool, error: Option<&str>, retry: &mut bool) -> Option<Location> {
+        self.starts.ensure(ui, env);
+        let starts = &self.starts;
+        let mut open = None;
+        column(ui, env, |ui| {
+            *retry |= status(ui, env, loading, error, "juz");
+            let ranges: Vec<Vec<(u16, VerseSpan)>> = env.juzs.iter().map(|j| parse::juz_mapping(&j.verse_mapping)).collect();
+            let height = |i: usize| JUZ_TITLE + JUZ_VERSE + ranges[i].len() as f32 * JUZ_ROW + 10.0;
+            for (from, to) in JUZ_GROUPS {
+                let members: Vec<usize> = (0..env.juzs.len()).filter(|&i| (from..=to).contains(&env.juzs[i].juz_number)).collect();
+                if members.is_empty() {
+                    continue;
+                }
+                heading(ui, env, &juz_run(from, to));
+                grid(ui, members.len(), |k| height(members[k]), |ui, k, rect| {
+                    let i = members[k];
+                    if let Some(go) = juz_card(ui, env, starts, rect, &env.juzs[i], &ranges[i]) {
+                        open = Some(go);
+                    }
+                });
             }
         });
-    });
-    open
+        open
+    }
 }
 
-fn juz_card(ui: &mut Ui, env: &Env<'_>, rect: Rect, juz: &Juz, ranges: &[(u16, VerseSpan)]) -> Option<Location> {
+fn juz_card(ui: &mut Ui, env: &Env<'_>, starts: &JuzStarts, rect: Rect, juz: &Juz, ranges: &[(u16, VerseSpan)]) -> Option<Location> {
     let colors = env.colors;
     let mut open = None;
     card_frame(ui, env, rect, false);
@@ -242,8 +294,10 @@ fn juz_card(ui: &mut Ui, env: &Env<'_>, rect: Rect, juz: &Juz, ranges: &[(u16, V
     if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         open = Some(View::Juz(juz.juz_number).at(None));
     }
+    let verse = Rect::from_min_size(pos2(inner.left(), title.bottom()), vec2(inner.width(), JUZ_VERSE - 4.0));
+    starts.paint(ui, juz.juz_number, verse, colors.fg);
     for (n, (chapter, span)) in ranges.iter().enumerate() {
-        let row = Rect::from_min_size(pos2(inner.left(), title.bottom() + n as f32 * JUZ_ROW), vec2(inner.width(), JUZ_ROW));
+        let row = Rect::from_min_size(pos2(inner.left(), title.bottom() + JUZ_VERSE + n as f32 * JUZ_ROW), vec2(inner.width(), JUZ_ROW));
         let info = find_chapter(env.chapters, *chapter);
         let response = ui.interact(row, ui.scope_id().with(("juz-range", juz.juz_number, *chapter)), Sense::click());
         let ink = if response.hovered() { colors.accent } else { colors.fg };
