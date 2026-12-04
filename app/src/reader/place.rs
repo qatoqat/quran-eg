@@ -15,6 +15,10 @@ use crate::sheet::Sprite;
 /// The least width (em) of an ayah's number drawn as text, in a ring for want of its medallion.
 pub const RINGED_EM: f32 = 0.95;
 
+/// A line whose words take less than this share of the page's usual line is
+/// printed short (a surah's last line, say): it is centred, not stretched.
+const SHORT_LINE: f32 = 0.8;
+
 /// English meaning of the Bismillah when no translation is selected.
 pub const BISMILLAH_MEANING: &str = "In the Name of Allah—the Most Compassionate, Most Merciful";
 
@@ -386,9 +390,19 @@ pub fn flow_note(reason: FlowReason, verse_key: &str) -> String {
     }
 }
 
+/// The width (em) of a justified line's words, once every one of them is drawn.
+fn words_width(item: &Item, sprites: Option<&std::collections::HashMap<u64, Sprite>>) -> Option<f32> {
+    let Item::Line { cells, align: LineAlign::Justify, .. } = item else { return None };
+    cells.iter().map(|c| sprites?.get(&word_key(&c.location)).map(|s| s.advance)).sum()
+}
+
 /// Lay a page out. Every cell of the block gets a place.
 pub fn place(mut input: Input<'_>, stamp: u64) -> Placed {
     let m = *input.metrics;
+    let widths: Vec<Option<f32>> = input.block.items.iter().map(|i| words_width(i, input.sprites)).collect();
+    let mut known: Vec<f32> = widths.iter().flatten().copied().collect();
+    known.sort_by(f32::total_cmp);
+    let usual = known.get(known.len() / 2).copied();
     let mut rows = Vec::with_capacity(input.block.items.len());
     let mut y = PAGE_MARGIN_TOP + m.em * PAGE_PAD_TOP;
     let mut natural: f32 = 0.0;
@@ -409,7 +423,9 @@ pub fn place(mut input: Input<'_>, stamp: u64) -> Placed {
                 let mut words: Vec<Word> =
                     cells.iter().enumerate().map(|(j, c)| place_cell(&mut input, i, j, c, &mut settled)).collect();
                 word_count += words.len();
-                natural = natural.max(spread(&mut words, *align, &m));
+                let short = widths[i].zip(usual).is_some_and(|(w, u)| w < SHORT_LINE * u);
+                let align = if short { LineAlign::Center } else { *align };
+                natural = natural.max(spread(&mut words, align, &m));
                 let height = m.line_height() + meanings_height(&words, &m) + m.line_gap;
                 (RowKind::Line { words }, height)
             }
@@ -532,6 +548,30 @@ mod tests {
         assert_eq!((line[0].y, line[1].y, line[2].y, line[3].y), (30.0, 30.0, 105.0, 180.0));
         assert!(line.iter().all(|w| w.x >= 8.0 - 1e-3 && w.x + w.width <= 292.0 + 1e-3));
         assert_eq!(height, 255.0);
+    }
+
+    #[test]
+    fn a_line_much_shorter_than_the_pages_others_is_centred() {
+        use quran_core::mushaf_layout::{Item, PageBlock, WordCell};
+        let line = |line: u16, n: usize| {
+            let cells = (0..n).map(|i| WordCell { location: format!("1:{line}:{i}"), ..WordCell::default() }).collect();
+            Item::Line { line, cells, align: LineAlign::Justify }
+        };
+        let block = PageBlock { page: Some(9), items: vec![line(1, 10), line(2, 9), line(3, 7), line(4, 10)], verse_keys: vec![] };
+        let sprite = Sprite { kind: crate::sheet::Kind::Mask, glyph: true, parts: vec![], advance: 1.0 };
+        let sprites = (1..=4).flat_map(|l| (0..10).map(move |i| format!("1:{l}:{i}"))).map(|at| (word_key(&at), sprite.clone())).collect();
+        let ctx = egui::Context::default();
+        let mut centred = vec![];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().fonts_mut(|fonts| {
+                let input = Input { block: &block, metrics: &metrics(600.0), sprites: Some(&sprites), settled: true, bismillah: None, layout: &mut |job| fonts.layout_job(job) };
+                // Centred: as much room right of the first word as left of the last.
+                centred = place(input, 0).rows.iter().map(|r| r.words()).map(|w| (600.0 - w[0].x - w[0].width - w[w.len() - 1].x).abs() < 0.01 && w[w.len() - 1].x > 1.0).collect();
+            });
+        });
+        out.textures_delta.clear();
+        // 9 of the usual 10 words' width is a full line; 7 is printed short.
+        assert_eq!(centred, [false, false, true, false]);
     }
 
     #[test]

@@ -17,7 +17,10 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   (QCF V4) by default, or plain (QCF V2). A full line is justified edge to edge; a
   line that a juz or verse range starts or ends inside (juz 4, 7 and 11 start in the
   middle of a line) shows its words with normal spacing on the side where they are
-  printed, as the mushaf's word counts per line tell; a line is never wrapped or cut. If lines don't fit the window, everything is scaled
+  printed, as the mushaf's word counts per line tell. A line printed short (the end of
+  a surah, pages 1 and 2) is centred: those the printed mushaf centres are listed, and
+  any line whose words take under 80% of its page's usual line is centred too. A line
+  is never wrapped or cut. If lines don't fit the window, everything is scaled
   down together, and all pages share one scale and one line width (the widest
   line's).
 - **Surah banner** as in the printed mushaf: an ornamental frame one line tall, the
