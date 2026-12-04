@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use egui::{Id, Response, Ui};
 use quran_core::glyph::Marks;
 
-use super::light::Light;
+use super::light::{Light, Trail};
 use super::paint::Slot;
 use crate::sheet::Part;
 
@@ -31,9 +31,9 @@ pub struct Veil {
     revealed: HashSet<Loc>,
     /// Words clicked a moment ago: when, and how far shown they were then (they fade from there).
     flips: Vec<(Loc, f64, f32)>,
-    /// The flashlight's words, and the voice pointer's word, shade and words recited before it (as drawn last frame).
+    /// The flashlight's words, and the voice pointer's trail (as drawn last frame).
     light: Light,
-    voice: Option<(Loc, f32, u8)>,
+    voice: Option<Trail>,
 }
 
 impl Default for Veil {
@@ -90,7 +90,7 @@ impl Veil {
     /// flashlight (`light`: how far it reaches), the words under the mouse and the voice pointer light up (the mouse's
     /// only as it moves: not while the page goes by under it, nor while it drags it).
     pub fn input(&mut self, ui: &Ui, pages: &Response, words: &[Slot], light: Option<u8>) {
-        let (mouse, voice) = if light.is_some() { (pages.hover_pos(), self.voice) } else { (None, None) };
+        let (mouse, voice) = if light.is_some() { (pages.hover_pos(), self.voice.as_ref()) } else { (None, None) };
         let held = ui.input(|i| i.pointer.is_decidedly_dragging());
         if self.light.aim(words, mouse, held, voice, light.unwrap_or(0)) {
             ui.ctx().request_repaint();
@@ -107,18 +107,18 @@ impl Veil {
         }
     }
 
-    /// The voice pointer's word the flashlight lights, and how much.
+    /// The voice pointer's trail the flashlight lights.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn voice(&self) -> Option<(Loc, f32, u8)> {
-        self.voice
+    pub fn voice(&self) -> Option<&Trail> {
+        self.voice.as_ref()
     }
 
-    /// The voice pointer's word to light and how much (none: no word heard on screen); whether that changed by a step
-    /// of opacity or more.
+    /// The voice pointer's trail to light (none: no word behind it on screen); whether that changed by a step of
+    /// opacity, half a point or a word.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_voice(&mut self, lit: Option<(Loc, f32, u8)>) -> bool {
-        let same = match (self.voice, lit) {
-            (Some(a), Some(b)) => a.0 == b.0 && a.2 == b.2 && (a.1 - b.1).abs() < 1.0 / 255.0,
+    pub fn set_voice(&mut self, lit: Option<Trail>) -> bool {
+        let same = match (&self.voice, &lit) {
+            (Some(a), Some(b)) => a.words == b.words && (a.shade - b.shade).abs() < 1.0 / 255.0 && (a.dot - b.dot).length() < 0.5,
             (a, b) => a.is_none() && b.is_none(),
         };
         if !same {

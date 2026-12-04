@@ -423,7 +423,7 @@ fn memorize(ui: &mut Ui, colors: &Colors, settings: &mut Settings) {
         help(ui, colors, if cfg!(target_arch = "wasm32") {
             "The word under the mouse, and as many words either side of it on its line."
         } else {
-            "The mouse: its word, and as many either side of it on the line. The voice: a word lights once you have gone on to the next word, or stopped after it, and as many before it as were recited in a row up to it (never a word skipped)."
+            "The mouse: its word, and as many either side of it on the line. The voice: the words behind the pointer, recited or gone over (never a word skipped), fading out over a third of a line behind it."
         });
     }
 }
@@ -590,6 +590,8 @@ fn voice(ui: &mut Ui, colors: &Colors, settings: &mut Settings, (listener, joine
              word or two is not. A toast offers to go back to them, or to dismiss the marks.",
         );
     }
+    check(ui, &mut voice.unheard, "Highlight words passed but not recognised");
+    help(ui, colors, "In blue: the words the pointer went over that the listener did not hear for sure (for debugging and model training).");
     ui.add_space(8.0);
     small_caps(ui, colors, "Similar ayah");
     let k = &mut voice.similar;
@@ -626,6 +628,8 @@ fn voice(ui: &mut Ui, colors: &Colors, settings: &mut Settings, (listener, joine
             help(ui, colors, "While the pointer waits, the range reaches back to where you are heard.");
         }
     }
+    check(ui, &mut m.hold_at_breath, "Hold at a breath");
+    help(ui, colors, "A breath at an ayah's end or a pause mark holds the pointer in the gap there. It moves on when the next word's first letter is heard, slowly when the listener is unsure, and stays while you repeat what came before.");
     check(ui, &mut m.fade_at_ayah_end, "Fade out when you pause at an ayah's end");
     if m.fade_at_ayah_end || m.quiet_dim < 100 {
         millis(ui, "Fade out after", &mut m.ayah_fade_delay_ms, 0..=10000, 250);

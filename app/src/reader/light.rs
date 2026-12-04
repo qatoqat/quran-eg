@@ -1,5 +1,7 @@
-//! Memorizing's flashlight: the hidden words under the mouse and under the voice pointer fade in where they are, and
-//! out again once it has gone on. Each word fades as a whole (no letter is left half lit at a rim).
+//! Memorizing's flashlight: the hidden words under the mouse fade in where they are, and out again once it has gone on;
+//! those behind the voice pointer light as a trail, whole near it and fading out a third of a line behind it, measured
+//! along the reading (over a line's end onto the line before). Each word fades as a whole (no letter is left half lit
+//! at a rim).
 
 use egui::Pos2;
 
@@ -11,6 +13,18 @@ pub const LIGHT_IN: f32 = 0.15;
 pub const LIGHT_OUT: f32 = 0.6;
 /// The longest step a fade takes at one frame (s): after a stall it goes on from where it was, not to its end.
 const MAX_STEP: f32 = 0.1;
+/// How far behind the voice pointer its trail reaches, in its line's widths, and the share of that it stays whole.
+const TRAIL: f32 = 1.0 / 3.0;
+const WHOLE: f32 = 0.25;
+
+/// The voice pointer's trail: where the dot is, its shade, and the words behind it that may light (nearest first:
+/// recited, or gone over and not skipped).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Trail {
+    pub dot: Pos2,
+    pub shade: f32,
+    pub words: Vec<Loc>,
+}
 
 /// The words lit or going out.
 #[derive(Default)]
@@ -53,10 +67,9 @@ impl Light {
     }
 
     /// Lights the word under `mouse` and `reach` of the ayahs' words either side of it on its line, nearer ones more;
-    /// and the voice pointer's word (at its shade: a word heard) and `reach` behind it, no further than the words
-    /// recited in a row up to it (never ahead, nor a word dropped: no word is given away). The mouse resting (or `held`:
-    /// dragging the page), its word stays the one it had. Whether anything is to change.
-    pub fn aim(&mut self, words: &[Slot], mouse: Option<Pos2>, held: bool, voice: Option<(Loc, f32, u8)>, reach: u8) -> bool {
+    /// and the voice pointer's trail (`Trail`). The mouse resting (or `held`: dragging the page), its word stays the one
+    /// it had. Whether anything is to change.
+    pub fn aim(&mut self, words: &[Slot], mouse: Option<Pos2>, held: bool, voice: Option<&Trail>, reach: u8) -> bool {
         let moved = |p: Pos2| !held && self.mouse.is_none_or(|m| m.0 != p);
         let word = match mouse {
             Some(p) if moved(p) => under(words, p).map(|i| words[i].0),
@@ -80,13 +93,8 @@ impl Light {
                 lit(j, k, 1.0);
             }
         }
-        if let Some((loc, shade, recited)) = voice
-            && let Some(i) = at(loc)
-        {
-            lit(i, 0, shade);
-            for (k, j) in beside(words, i, n.min(usize::from(recited)), false) {
-                lit(j, k, shade);
-            }
+        for (i, level) in voice.map_or_else(Vec::new, |t| trail(words, t)) {
+            lit(i, 0, level);
         }
         let mut changed = false;
         for w in &mut self.words {
@@ -119,6 +127,37 @@ impl Light {
 fn beside(words: &[Slot], i: usize, reach: usize, after: bool) -> impl Iterator<Item = (usize, usize)> + '_ {
     let side: Box<dyn Iterator<Item = usize>> = if after { Box::new(i + 1..words.len()) } else { Box::new((0..i).rev()) };
     side.take_while(move |&j| same_line(&words[i], &words[j])).filter(|&j| words[j].0.1 > 0).take(reach).zip(1..).map(|(j, k)| (k, j))
+}
+
+/// The trail's words as (index in `words`, light): whole near the dot, out `TRAIL` of its line's width behind it, the
+/// distance taken along the reading from the dot back to each word's end (right to left, a line's end on to the line
+/// before).
+fn trail(words: &[Slot], t: &Trail) -> Vec<(usize, f32)> {
+    // Each line: its first slot, its left and right ends, its top; and how far along the reading it starts.
+    let mut lines: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        match lines.last_mut() {
+            Some(l) if same_line(&words[l.0], w) => (l.1, l.2) = (l.1.min(w.1.left()), l.2.max(w.1.right())),
+            _ => {
+                let from = lines.last().map_or(0.0, |l| l.4 + l.2 - l.1);
+                lines.push((i, w.1.left(), w.1.right(), w.1.top(), from));
+            }
+        }
+    }
+    let line = |y: f32| lines.iter().rposition(|l| l.3 <= y + 1.0);
+    let along = |k: usize, x: f32| lines[k].4 + lines[k].2 - x;
+    let Some(k) = line(t.dot.y).or((!lines.is_empty()).then_some(0)) else { return Vec::new() };
+    let (dot, reach) = (along(k, t.dot.x), (TRAIL * (lines[k].2 - lines[k].1)).max(1.0));
+    t.words
+        .iter()
+        .filter_map(|&loc| {
+            let i = words.binary_search_by(|w| w.0.cmp(&loc)).ok()?;
+            let d = ((dot - along(line(words[i].1.top())?, words[i].1.left())).max(0.0) / reach - WHOLE) / (1.0 - WHOLE);
+            let u = d.clamp(0.0, 1.0);
+            let level = (t.shade * (1.0 - u * u * (3.0 - 2.0 * u)) * 32.0).round() / 32.0;
+            (level > 0.0).then_some((i, level))
+        })
+        .collect()
 }
 
 /// Two words on one line (their boxes are as tall as it).
@@ -189,35 +228,39 @@ mod tests {
         assert!(levels(&light).iter().all(|w| w.1 == 0.0));
     }
 
-    #[test]
-    fn the_voice_lights_its_word_and_those_behind_it_never_ahead() {
-        let (words, mut light) = (page(), Light::default());
-        light.aim(&words, None, false, Some(((2, 7, 7), 0.8, 9)), 2);
-        let want = [(5, 0.8 / 3.0), (6, 0.8 * 2.0 / 3.0), (7, 0.8)];
-        assert!(levels(&light).iter().zip(want).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-6), "{:?}", levels(&light));
-        // The line's first word: nothing behind it on its line. Off screen: nothing.
-        light.aim(&words, None, false, Some(((2, 7, 5), 1.0, 9)), 2);
-        assert_eq!(levels(&light).into_iter().filter(|w| w.1 > 0.0).collect::<Vec<_>>(), [(5, 1.0)]);
-        light.aim(&words, None, false, Some(((3, 1, 1), 1.0, 9)), 2);
-        assert!(levels(&light).iter().all(|w| w.1 == 0.0));
-        // With the mouse on the same word: the brighter of the two.
-        light.aim(&words, Some(pos2(200.0, 50.0)), false, Some(((2, 7, 6), 0.5, 9)), 1);
-        assert_eq!(levels(&light).into_iter().filter(|w| w.1 > 0.0).collect::<Vec<_>>(), [(5, 0.5), (6, 1.0), (7, 0.5)]);
+    /// The voice's trail with the dot at (`x`, `y`) over words `k` of 2:7.
+    fn voice(x: f32, y: f32, k: &[u16]) -> Trail {
+        Trail { dot: pos2(x, y), shade: 1.0, words: k.iter().map(|&k| (2, 7, k)).collect() }
     }
 
     #[test]
-    fn the_voice_reaches_back_only_over_the_words_recited_in_a_row_up_to_it() {
-        // 2:7:7 heard, 2:7:6 recited in a row before it, 2:7:5 dropped (the run started on 2:7:6): reaching two, 2:7:5 stays
-        // hidden; with none recited before it in a row, the word alone.
+    fn the_voices_trail_is_whole_by_the_dot_and_out_a_third_of_a_line_behind_it() {
+        // The lines are 230 wide: whole for 19 behind the dot, out at 77.
         let (words, mut light) = (page(), Light::default());
-        let lit = |light: &Light| light.words.iter().filter(|w| w.2 > 0.0).map(|w| w.0.2).collect::<Vec<_>>();
-        light.aim(&words, None, false, Some(((2, 7, 7), 1.0, 1)), 2);
-        assert_eq!(lit(&light), [7, 6]);
-        light.aim(&words, None, false, Some(((2, 7, 7), 1.0, 0)), 2);
-        assert_eq!(lit(&light), [7]);
-        // The mouse is not held back by it.
-        light.aim(&words, Some(pos2(140.0, 60.0)), false, Some(((2, 7, 7), 1.0, 0)), 1);
-        assert_eq!(lit(&light), [7, 6, 8]);
+        light.aim(&words, None, false, Some(&voice(150.0, 60.0, &[7, 6, 5])), 0);
+        let l = levels(&light);
+        assert!(l.len() == 2 && l[1] == (7, 1.0) && l[0].0 == 6 && l[0].1 > 0.8 && l[0].1 < 1.0, "{l:?}");
+        // The dot on: word 6 fainter, then out (fading at its own pace).
+        light.aim(&words, None, false, Some(&voice(110.0, 60.0, &[8, 7, 6, 5])), 0);
+        let l = levels(&light);
+        assert!(l.iter().find(|w| w.0 == 6).is_some_and(|w| w.1 > 0.0 && w.1 < 0.8) && l.contains(&(7, 1.0)), "{l:?}");
+        light.aim(&words, None, false, Some(&voice(70.0, 60.0, &[8, 7, 6, 5])), 0);
+        assert!(levels(&light).iter().all(|w| w.0 == 8 || w.0 == 7 || w.1 == 0.0), "{:?}", levels(&light));
+        // Off screen: nothing; the shade scales it.
+        light.aim(&words, None, false, Some(&Trail { dot: pos2(150.0, 60.0), shade: 0.5, words: vec![(3, 1, 1), (2, 7, 7)] }), 0);
+        assert!(levels(&light).iter().all(|w| w.1 == if w.0 == 7 { 0.5 } else { 0.0 }));
+    }
+
+    #[test]
+    fn the_trail_goes_on_over_a_lines_end_onto_the_line_before() {
+        let (words, mut light) = (page(), Light::default());
+        // The dot at the start of the second line: the first line's last word just behind it, the one before fading.
+        light.aim(&words, None, false, Some(&voice(280.0, 60.0, &[5, 4, 3, 2])), 0);
+        let l = levels(&light);
+        assert!(l[0].0 == 3 && l[0].1 > 0.0 && l[0].1 < 0.2 && l[1..] == [(4, 1.0), (5, 1.0)], "{l:?}");
+        // With the mouse on a word of the trail: the brighter of the two.
+        light.aim(&words, Some(pos2(200.0, 10.0)), false, Some(&voice(280.0, 60.0, &[5, 4, 3, 2])), 0);
+        assert!(levels(&light).contains(&(2, 1.0)));
     }
 
     #[test]
@@ -230,8 +273,6 @@ mod tests {
         let mut light = Light::default();
         light.aim(&words, Some(pos2(265.0, 20.0)), false, None, 1);
         assert_eq!(lit(&light), [(2, 7, 4), (2, 7, 3), (2, 8, 1)]);
-        light.aim(&words, None, false, Some(((2, 8, 2), 1.0, 9)), 2);
-        assert_eq!(lit(&light), [(2, 7, 4), (2, 8, 1), (2, 8, 2)], "behind it, the end of 2:7 passed over");
         light.aim(&words, Some(pos2(85.0, 20.0)), false, None, 2);
         assert_eq!(lit(&light), [(2, 7, 4), (2, 8, 1), (2, 8, 2)], "no word of no ayah");
     }
@@ -260,11 +301,11 @@ mod tests {
     fn a_word_the_voice_left_goes_out_at_the_pace_of_any_other() {
         // The voice on 6, then 7, then back on 6: 7 is not taken back at once, it goes out over LIGHT_OUT.
         let (words, mut light) = (page(), Light::default());
-        light.aim(&words, None, false, Some(((2, 7, 6), 1.0, 9)), 0);
+        light.aim(&words, None, false, Some(&voice(200.0, 60.0, &[6])), 0);
         light.advance(LIGHT_IN);
-        light.aim(&words, None, false, Some(((2, 7, 7), 1.0, 9)), 0);
+        light.aim(&words, None, false, Some(&voice(140.0, 60.0, &[7])), 0);
         light.advance(LIGHT_IN);
-        light.aim(&words, None, false, Some(((2, 7, 6), 1.0, 9)), 0);
+        light.aim(&words, None, false, Some(&voice(200.0, 60.0, &[6])), 0);
         light.advance(LIGHT_OUT / 2.0);
         assert!((light.level((2, 7, 7)) - 0.5).abs() < 1e-5 && light.level((2, 7, 6)) == 1.0);
     }

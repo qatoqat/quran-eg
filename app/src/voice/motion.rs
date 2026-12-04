@@ -265,6 +265,8 @@ const PAUSE_KEEP: f64 = 0.7;
 const EXCURSION: f32 = 2.0;
 const EXCURSION_SECS: f64 = 0.5;
 const BLOCK: f64 = 0.32;
+/// Words a second the pointer moves in from a breath when the listener is unsure the reading went on there.
+const SLOW: f32 = 0.4;
 /// The dim's time constants (s), going down and coming back.
 const DIM_OUT: f32 = 0.35;
 const DIM_IN: f32 = 0.06;
@@ -377,6 +379,9 @@ pub struct Follower {
     dark: (f64, f32, f32),
     /// Where the creep (`Params::creep`) has taken the plan's goal.
     crept: Option<f32>,
+    /// Held in the gap a breath was taken in (`breath`), and let go slowly from there: from where, and when.
+    breath: Option<f32>,
+    slow: Option<(f32, f64)>,
 }
 
 impl Follower {
@@ -390,6 +395,17 @@ impl Follower {
     /// once the reader is heard on the next, however far the plan's lead has gone. `None` = none.
     pub fn set_stop(&mut self, stop: Option<f32>) {
         self.stop = stop;
+    }
+
+    /// Holds the pointer at `at` (the gap a breath was taken in) whatever is heard, or lets it go (`None`).
+    pub fn breathe(&mut self, at: Option<f32>) {
+        self.breath = at;
+    }
+
+    /// Lets go of a breath unsure where the reading went on: the pointer glides in from `from` at `SLOW` (never fading
+    /// over for the ayah's end it waited at) until it is where the reader is heard.
+    pub fn slowly(&mut self, from: f32, now: f64) {
+        (self.breath, self.parked, self.slow) = (None, None, Some((from, now)));
     }
 
     /// The link's news of the voice at clock time `now` (`presence::Heard`): present (sounding) or not, and whether the
@@ -511,7 +527,7 @@ impl Follower {
             self.seen.clear();
             self.behind_since = None;
             self.spawned = true;
-            self.crept = None;
+            (self.crept, self.slow) = (None, None);
         } else {
             for part in [&mut self.pointer, &mut self.start, &mut self.end] {
                 part.retarget(now);
@@ -594,7 +610,7 @@ impl Follower {
     pub fn hide(&mut self) {
         self.target = None;
         self.parked = None;
-        (self.run, self.stashed, self.pending, self.excursion, self.crept) = (None, None, None, None, None);
+        (self.run, self.stashed, self.pending, self.excursion, self.crept, self.slow) = (None, None, None, None, None, None);
     }
 
     /// The opacity the pointer is drawn at, times the view's fades: after the delay without the voice or news of the
@@ -795,13 +811,23 @@ impl Follower {
                 (self.held_at, self.goal_prev) = (None, None);
             }
         }
+        if let Some((from, since)) = self.slow {
+            let cap = from + SLOW * (now - since) as f32;
+            if est <= cap {
+                self.slow = None;
+            } else {
+                est = cap;
+            }
+        }
         let mut goal = est;
         let x = self.pointer.x;
         // The evidenced word: the plan's, else the message's.
         let ev = self.run.as_ref().map_or(target.floor(), |r| r.plan.ev.0 as f32);
         let word = (x + 1e-6).floor();
         self.retract |= self.planned && p.uncross && !self.level(p) && word > ev;
-        if self.retract {
+        if let Some(b) = self.breath {
+            (est, goal, self.behind_since) = (b, b, None);
+        } else if self.retract {
             goal = goal.min(ev + 0.95);
             est = est.min(goal);
             self.behind_since = None;

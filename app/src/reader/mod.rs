@@ -41,6 +41,8 @@ pub use self::blocks::{NUMBER_EM, UTHMANI_EM};
 #[cfg(not(target_arch = "wasm32"))]
 pub use self::paint::{Slot, baseline, placeholder, quads, ring};
 #[cfg(not(target_arch = "wasm32"))]
+pub use self::light::Trail;
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::place::RINGED_EM;
 use self::place::Metrics;
 use crate::fonts::FontStore;
@@ -152,6 +154,8 @@ pub struct Reader {
     notes: verses::Notes,
     /// The words painted last frame, in reading order, with their boxes (for the voice pointer).
     pub words: Vec<paint::Slot>,
+    /// Those of them that bear a pause mark, sorted.
+    pub stops: Vec<hifz::Loc>,
     /// The reader moved the view themselves this frame (wheel, keys, the scroll bar), for the voice pointer.
     pub touched: bool,
     /// Loading out of sight (where the voice pointer goes next): it takes no input.
@@ -190,10 +194,9 @@ impl Reader {
         self.scroll = (self.scroll + dy).max(0.0);
     }
 
-    /// The voice pointer's word, its shade and how many words before it were recited in a row, for memorizing's
-    /// flashlight; whether a frame is wanted for it.
+    /// The voice pointer's trail, for memorizing's flashlight; whether a frame is wanted for it.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn voice_light(&mut self, lit: Option<(hifz::Loc, f32, u8)>) -> bool {
+    pub fn voice_light(&mut self, lit: Option<Trail>) -> bool {
         self.veil.set_voice(lit)
     }
 
@@ -282,6 +285,7 @@ impl Reader {
             reported: 0.0,
             notes: verses::Notes::default(),
             words: Vec::new(),
+            stops: Vec::new(),
             touched: false,
             quiet: false,
             seen_height: 0.0,
@@ -545,6 +549,7 @@ impl Reader {
             lens: env.lens,
             vivid: Default::default(),
             slots: Default::default(),
+            stops: Default::default(),
             shade,
             separators: env.settings.line_separators,
         };
@@ -599,5 +604,7 @@ impl Reader {
         canvas.finish(ui.ctx());
         self.words = canvas.slots.take();
         self.words.sort_by_key(|w| w.0);
+        self.stops = canvas.stops.take();
+        self.stops.sort_unstable();
     }
 }

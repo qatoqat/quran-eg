@@ -519,7 +519,9 @@ impl App {
         let opacity = self.turn.opacity(now);
         let voice = self.voice.as_mut()?;
         voice.set_opacity(opacity);
-        let words = self.reader.as_ref().filter(|_| self.results.is_none()).map_or(&[][..], |r| &r.words[..]);
+        let reader = self.reader.as_ref().filter(|_| self.results.is_none());
+        let words = reader.map_or(&[][..], |r| &r.words[..]);
+        voice.set_stops(reader.map_or(&[][..], |r| &r.stops[..]));
         let touched = touched || self.reader.as_ref().is_some_and(|r| r.touched);
         let steer = voice.frame(ctx, &self.settings.voice, &self.colors, &self.chapters.items, words, ground, touched);
         // (A replay goes on to the recording's end.)

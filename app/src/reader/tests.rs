@@ -396,19 +396,23 @@ fn the_flashlight_shows_the_words_under_the_mouse_and_the_voice_a_moment() {
     bench.frames(40);
     assert_eq!(lit(&mut bench).0, count + 1);
 
-    // The voice pointer: its word and (reaching one) the one behind it, not the one ahead; it moves on, and the light
-    // follows it, the word left fading out.
-    bench.settings.light_reach = 1;
+    // The voice pointer's trail: the words behind the dot it is given, not the one ahead; it moves on, and the light
+    // follows it, the words left fading out.
     let other = *words.iter().find(|w| w.0.1 > 0 && w.0.1 != word.0.1 && w.0.2 == 3 && w.1.top() > 100.0 && line(w, 5).is_some()).unwrap();
-    assert!(bench.reader.voice_light(Some((other.0, 1.0, 0))) && !bench.reader.voice_light(Some((other.0, 0.999, 0))));
+    let nth = |k: u16| (other.0.0, other.0.1, k);
+    let trail = |past: u16, words: &[u16], shade: f32| {
+        let w = line(&other, past).unwrap();
+        Some(super::Trail { dot: egui::pos2(w.1.left() - 2.0, w.2), shade, words: words.iter().map(|&k| nth(k)).collect() })
+    };
+    assert!(bench.reader.voice_light(trail(3, &[3], 1.0)) && !bench.reader.voice_light(trail(3, &[3], 0.999)));
     bench.frames(15);
-    assert_eq!(lit(&mut bench).0, count + 2, "no word recited in a row before it: none behind it");
-    assert!(bench.reader.voice_light(Some((other.0, 1.0, 2))));
+    assert_eq!(lit(&mut bench).0, count + 2, "the word behind the dot alone");
+    assert!(bench.reader.voice_light(trail(3, &[3, 2], 1.0)));
     bench.frames(15);
     assert_eq!(lit(&mut bench).0, count + 3);
-    assert!(bench.reader.voice_light(Some(((other.0.0, other.0.1, 4), 1.0, 3))));
+    assert!(bench.reader.voice_light(trail(4, &[4], 1.0)));
     bench.frames(40);
-    assert_eq!(lit(&mut bench).0, count + 3, "words 3 (half) and 4 lit, 2 out");
+    assert_eq!(lit(&mut bench).0, count + 2, "word 4 lit, 2 and 3 out");
     assert!(bench.reader.voice_light(None));
     bench.frames(40);
     let out = bench.frame(Vec::new());
