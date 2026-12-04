@@ -159,9 +159,9 @@ pub fn show(ui: &mut Ui, env: &mut Env<'_>, search: &mut SearchBox, input: Heade
                 action = Some(HeaderAction::ToggleReplay);
             }
         }
-        if kit::icon_button(&mut right, colors, Icon::Search, search.open).clicked() {
-            search.toggle();
-        }
+    }
+    if kit::icon_button(&mut right, colors, Icon::Search, search.open).clicked() {
+        search.toggle();
     }
     let tools_left = right.min_rect().left();
 
