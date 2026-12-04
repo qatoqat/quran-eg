@@ -15,6 +15,14 @@ pub fn juz_of(juzs: &[Juz], chapter: u16, verse: u16) -> Option<u8> {
         .map(|j| j.juz_number)
 }
 
+/// The first verse of a juz, as `(chapter, verse)`.
+pub fn juz_start(juz: &Juz) -> Option<(u16, u16)> {
+    parse::juz_mapping(&juz.verse_mapping).first().map(|(c, span)| (*c, span.from))
+}
+
+/// Surahs are listed in these runs of ajzāʾ (the last juz of each), a surah under the one it starts in.
+pub const SURAH_GROUPS: [u8; 5] = [10, 20, 25, 28, 30];
+
 /// The API has been known to return each juz more than once; keep the first of each, in order.
 pub fn clean_juzs(mut list: Vec<Juz>) -> Vec<Juz> {
     list.sort_by_key(|j| j.juz_number);
@@ -98,5 +106,7 @@ mod tests {
         let list = [chapter(18, "Al-Kahf", "The Cave", "الكهف")];
         assert_eq!(find_chapter(&list, 18).map(|c| c.id), Some(18));
         assert!(find_chapter(&list, 19).is_none());
+        assert_eq!(juz_start(&juzs[1]), Some((2, 142)));
+        assert_eq!(juz_of(&juzs, 2, 1), Some(1), "a surah's juz is the juz of its first verse");
     }
 }

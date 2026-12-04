@@ -11,7 +11,7 @@ use quran_core::view::{Location, Place, Position, Reading, View};
 use crate::fonts::FontStore;
 use crate::header::{self, HeaderAction, HeaderInput};
 use crate::search::{Results, SearchBox};
-use crate::lists::{self, Lists};
+use crate::lists::Lists;
 use crate::reader::{Env, Reader};
 use crate::remote::{RETRY_AFTER, Remote};
 use crate::pointer::{Lens, ReadingPointer};
@@ -790,7 +790,7 @@ impl App {
                     results.ui(ui, &mut env, chapters)
                 }
                 (None, View::SurahList) => lists.surahs(ui, &mut env, loading.0, errors.0.as_deref(), &mut retry),
-                (None, View::JuzList) => lists::juzs(ui, &env, loading.1, errors.1.as_deref(), &mut retry),
+                (None, View::JuzList) => lists.juzs(ui, &mut env, loading.1, errors.1.as_deref(), &mut retry),
                 (None, _) => reader.as_mut().and_then(|r| r.ui(ui, &mut env)),
             };
             #[cfg(not(target_arch = "wasm32"))]
