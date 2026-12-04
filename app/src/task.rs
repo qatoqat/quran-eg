@@ -92,7 +92,10 @@ mod backend {
                     let job = rx.lock().map(|rx| rx.recv());
                     match job {
                         // A thread of its own: every step runs straight after the last.
-                        Ok(Ok(mut job)) => while !job(&Deadline::none()) {},
+                        Ok(Ok(mut job)) => {
+                            while !job(&Deadline::none()) {}
+                            trim();
+                        }
                         _ => return,
                     }
                 }
@@ -102,6 +105,15 @@ mod backend {
             }
         }
         tx
+    }
+
+    /// Hand the free pages of this thread's malloc arena back to the OS: a sheet or a
+    /// parse leaves megabytes of small freed blocks there.
+    fn trim() {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        unsafe {
+            libc::malloc_trim(0);
+        }
     }
 
     pub fn submit(pool: Pool, job: Job) {
