@@ -79,7 +79,7 @@ impl WordSheet {
         self.job = Some(task::run(Pool::Draw, ui.ctx(), move || {
             let job = sheet::Job { requests, fonts: Vec::new(), fallback: Some(font), ornaments: None, px_per_em: size * ppp, palette: Palette::Light };
             let sheet = sheet::build(job);
-            (ColorImage::from_rgba_premultiplied([sheet.width, sheet.height], &sheet.rgba), sheet.sprites)
+            (crate::sheet::image(sheet.width, sheet.height, sheet.rgba), sheet.sprites)
         }));
     }
 

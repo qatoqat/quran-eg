@@ -95,11 +95,31 @@ pub struct Sprite {
     pub advance: f32,
 }
 
+/// Premultiplied RGBA8 pixels, read as bytes, kept as `Color32` so that the
+/// image is made without a copy (a sheet can be tens of MB).
+pub struct Rgba(Vec<egui::Color32>);
+
+impl std::ops::Deref for Rgba {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.0)
+    }
+}
+
+impl std::ops::DerefMut for Rgba {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        bytemuck::cast_slice_mut(&mut self.0)
+    }
+}
+
+pub fn image(width: usize, height: usize, rgba: Rgba) -> egui::ColorImage {
+    egui::ColorImage::new([width, height], rgba.0)
+}
+
 pub struct Sheet {
     pub width: usize,
     pub height: usize,
-    /// Premultiplied RGBA8.
-    pub rgba: Vec<u8>,
+    pub rgba: Rgba,
     pub sprites: HashMap<u64, Sprite>,
     /// Requests whose glyph the font should have drawn but could not: shown as
     /// text (or a placeholder) instead, and reported.
@@ -268,7 +288,7 @@ fn pack(mut pending: Vec<Pending>, px_per_em: f32, failed_glyphs: Vec<u64>, metr
     let height = y + row_height + PAD;
 
     let (w, h) = (width as usize, height as usize);
-    let mut rgba = vec![0u8; w * h * 4];
+    let mut rgba = Rgba(bytemuck::allocation::zeroed_vec(w * h));
     let mut sprites = HashMap::with_capacity(pending.len());
     for (i, p) in pending.iter_mut().enumerate() {
         let mut parts = Vec::with_capacity(p.bitmaps.len());
@@ -309,6 +329,14 @@ mod tests {
 
     fn bitmap(width: u32, height: u32, value: u8) -> Bitmap {
         Bitmap { width, height, rgba: vec![value; (width * height * 4) as usize], left: 1.0, top: 8.0, advance: 10.0 }
+    }
+
+    #[test]
+    fn image_reuses_the_sheets_buffer() {
+        let sheet = pack(vec![Pending { key: 1, kind: Kind::Mask, glyph: true, bitmaps: vec![bitmap(30, 20, 7)] }], 20.0, vec![], None);
+        let ptr = sheet.rgba.as_ptr();
+        let image = image(sheet.width, sheet.height, sheet.rgba);
+        assert_eq!(image.pixels.as_ptr().cast::<u8>(), ptr);
     }
 
     #[test]

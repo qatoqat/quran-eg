@@ -43,6 +43,12 @@ mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // Page sheets (MBs each, made on worker threads) go back to the OS when freed:
+    // glibc's adaptive threshold would otherwise keep ~40 MB of them in its arenas.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+    }
     let viewport = egui::ViewportBuilder::default()
         .with_title("The Noble Quran")
         .with_app_id("quran-eg")

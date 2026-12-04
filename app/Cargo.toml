@@ -8,7 +8,9 @@ license.workspace = true
 
 [dependencies]
 quran-core.workspace = true
-egui = { version = "0.37", default-features = false }
+egui = { version = "0.37", default-features = false, features = ["bytemuck"] }
+# A finished sheet's bytes become its image without a copy.
+bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 # Shaping and outlines for Arabic text outside the page fonts (egui has no
 # right-to-left layout). The versions epaint itself uses, so nothing is built twice.
 harfrust = "0.12"
