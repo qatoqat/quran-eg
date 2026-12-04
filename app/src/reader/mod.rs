@@ -8,10 +8,13 @@
 //!   place while pages around it change height.
 //! - `chrome`: what surrounds the pages (notices, navigation, loading state).
 //! - `hifz`: memorizing, which hides the words where they are.
+//! - `light`: memorizing's flashlight, the words under the mouse and the voice pointer lit.
 
 mod blocks;
 mod chrome;
 mod hifz;
+mod light;
+mod marks;
 mod paint;
 mod place;
 mod scroll;
@@ -184,6 +187,19 @@ impl Reader {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn scroll_by(&mut self, dy: f32) {
         self.scroll = (self.scroll + dy).max(0.0);
+    }
+
+    /// The voice pointer's word, its shade and how many words before it were recited in a row, for memorizing's
+    /// flashlight; whether a frame is wanted for it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn voice_light(&mut self, lit: Option<(hifz::Loc, f32, u8)>) -> bool {
+        self.veil.set_voice(lit)
+    }
+
+    /// The flashlight has a voice pointer's word to light.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn voice_lit(&self) -> bool {
+        self.veil.voice().is_some()
     }
 
     /// Loading out of sight (`quiet`), it takes no input; shown, it does.
@@ -440,7 +456,7 @@ impl Reader {
         let area = ui.available_rect_before_wrap();
         // Memorizing, a word is clicked to show it; the words shown are hidden again when it ends.
         let hifz = env.settings.hifz && !self.quiet;
-        self.veil.frame(&ctx, env.settings.hifz);
+        self.veil.frame(&ctx, env.settings.hifz, env.settings.hifz_light);
         let pages_area = ui.allocate_rect(area, if hifz { Sense::click() } else { Sense::hover() });
         let width = (settings::content_width_px(env.settings.content_width) as f32).min(area.width());
         let column = Rect::from_center_size(area.center(), vec2(width - 2.0 * COLUMN_PAD, area.height()));
@@ -469,9 +485,15 @@ impl Reader {
         let top = area.top() - self.scroll;
         self.top_chrome(ui, env, space, top, &mut open);
         let pages_top = top + self.top_height;
+        let under = ui.painter().add(egui::Shape::Noop);
         self.paint_pages(ui, env, &metrics, space, pages_top, &mut open);
+        if !self.quiet {
+            marks::input(ui, &pages_area, &self.words);
+            ui.painter().set(under, egui::Shape::Vec(marks::shapes(&self.words)));
+        }
         if hifz {
-            self.veil.input(ui, &pages_area, &self.words);
+            let light = env.settings.hifz_light.then_some(env.settings.light_reach);
+            self.veil.input(ui, &pages_area, &self.words, light);
         }
         self.bottom_chrome(ui, env, space, pages_top + pages, &mut open);
         if let Some(offset) = crate::kit::scroll_bar(ui, env.colors, area, self.scroll, total) {

@@ -48,7 +48,11 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   for adapting quran-voice's model to your voice (its `qv enroll`). **Listen** follows the recitation with
   quran-voice's listener and puts a dot on the letter being read, inside an accuracy
   range (a rounded rectangle over the words it could be on, wider when unsure), and
-  keeps the line in view. Settings: the dot's look (as the reading pointer), the
+  keeps the line in view. A scroll or page turn of yours while you are silent is left as it is,
+  to look back or ahead, until you read on: then the view follows you again, off screen after
+  the usual countdown (Moving to …, with Go now and Stay). Once the place last read is out of
+  view a toast offers to go straight back to it ("Last read", with Go back and Dismiss), but
+  not after a page turned on to where the reading goes on. Settings: the dot's look (as the reading pointer), the
   range's colour, height, width, opacity, roundness, outline and edge blur, and the
   motion (an easing curve and glide time each for the pointer and for either edge of
   the range, when to fade over instead of moving back or jumping ahead, how far it
@@ -64,7 +68,12 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   changes: everything keeps its place, nothing is loaded or laid out again, and the words fade out and in
   (0.2 s), as does a word clicked, which shows until it is clicked again; the words shown are forgotten when
   memorizing ends or the view changes. The voice pointer follows over the hidden words as over the shown
-  ones. Saved in the settings.
+  ones. Saved in the settings. The flashlight (the torch left of the lines button) fades in the words under
+  the mouse and, on the desktop, the words the voice pointer has heard recited: a word lights once you have
+  gone on to the next word, or stopped after it (by Locked reports' plan evidence: the next word begun, in a
+  run of reports a word apart at most; or its last letter heard, then the voice gone for a moment), once the
+  pointer is on it or past it, never a word not yet recited or only begun; reaching ±1 or ±2 words (the
+  voice's only behind its word, over the words recited in a row up to it: never a word skipped).
 - **Search**: suggestions under the search box (shortcuts such as `2:255`,
   `juz 30`, `page 3`, `kahf 10`, and matching verses), and a results view with
   highlighted matches and paging.
@@ -99,8 +108,9 @@ another. `QURAN_EG_LISTEN=1` starts listening when the app opens, and
 `QURAN_EG_VOICE_PORT` picks another port than 8765 (for tests with a stand-in).
 
 Settings › Voice pointer › Listen with picks the model the listener runs: its own `model/` (the default) or a
-folder of its `models/` (`models/<name>/` with `model.bpk`, `config.json`, `norm.json` and a `README.txt` whose
-first line names it), each shown by that name and the next lines on hover. A listener this app started starts
+folder of its `models/` (`models/<name>/` with `model.bpk`, `config.json`, `norm.json`, or a banded model's
+`model.qvw` and `banded.json`, and a `README.txt` whose first line names it), each shown by that name and the next
+lines on hover. A listener this app started starts
 again at once with the model chosen (`qv listen --run models/<name>`); one started elsewhere keeps its own, and
 the choice applies when Listen starts one.
 

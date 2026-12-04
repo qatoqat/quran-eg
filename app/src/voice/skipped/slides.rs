@@ -32,12 +32,14 @@ fn page(n: u16) -> Vec<Slot> {
         .collect()
 }
 
-/// A frame: its clock time, the words a slide marked, the slide's toast and the far place offered.
+/// A frame: its clock time, the words a slide marked, the slide's toast, the far place offered, and whether the reader
+/// was taken somewhere.
 struct Frame {
     t: f64,
     similar: Vec<Loc>,
     slide: Option<Slide>,
     offer: Option<Offer>,
+    go: bool,
 }
 
 /// The marker hearing `news` (clock time, event) over page `start`, a frame every 0.1 s until a second after the last.
@@ -67,7 +69,7 @@ fn run(news: &[(f64, Event)], settings: &Settings, start: u16) -> Vec<Frame> {
             words = page(to);
         }
         let s = m.skipped();
-        out.push(Frame { t: now, similar: s.words(Kind::Similar), slide: s.slide(), offer: shown.offer });
+        out.push(Frame { t: now, similar: s.words(Kind::Similar), slide: s.slide(), offer: shown.offer, go: shown.steer.go_to.is_some() });
         now += 0.1;
     }
     out
@@ -219,6 +221,30 @@ fn a_far_look_alike_near_where_the_reading_jumped_from_is_the_listener_coming_ba
     let frames = run(&news, &Settings::default(), 535);
     assert_eq!(frames.last().unwrap().similar, [(56, 40, 1), (56, 40, 2), (56, 40, 3)]);
     assert!(frames.iter().all(|f| f.offer.is_none()));
+}
+
+#[test]
+fn a_far_look_alike_read_on_in_order_waits_for_the_readers_word() {
+    // 26:109 and 26:127 are one ayah. Read 26:125-126 and 26:127's first word on its page, the listener follows 26:109 in
+    // order, weighing 26:127 (its alternative): offered as a look-alike for as long as it is read, never taken there by
+    // itself, the marks off or on. Before, reading on there in order (four words) made it a far place counted down to.
+    assert!(page_of(26, 109) != page_of(26, 126) && page_of(26, 125) == page_of(26, 127));
+    for marks in [false, true] {
+        let mut settings = Settings::default();
+        settings.similar.enabled = marks;
+        let (mut news, mut t) = (Vec::new(), 100.0);
+        read(&mut news, &mut t, (26, 125, 1), 8);
+        let far = news.len();
+        read(&mut news, &mut t, (26, 109, 2), 10);
+        for (_, e) in &mut news[far..] {
+            if let Event::Heard(h) = e {
+                h.alts = vec![(26, 127, h.loc.2)];
+            }
+        }
+        let frames = run(&news, &settings, page_of(26, 126).unwrap());
+        assert!(frames.iter().all(|f| !f.go && f.offer.is_none_or(|o| o.left.is_none())), "marks {marks}");
+        assert!(marks || frames.iter().any(|f| f.offer.is_some()), "offered");
+    }
 }
 
 #[test]

@@ -62,6 +62,11 @@ impl Keep {
         self.stuck = None;
     }
 
+    /// The line read is kept in view again, wherever the view was left.
+    pub fn follow(&mut self) {
+        (self.left_alone, self.stuck) = (None, None);
+    }
+
     /// The view did not scroll as asked last frame, word `i` being read: it can go no further that way.
     pub fn stuck(&mut self, words: &[Slot], i: usize) {
         self.stuck = Some(words[line_of(words, i).0].0);

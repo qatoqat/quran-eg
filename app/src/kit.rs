@@ -210,6 +210,8 @@ pub enum Icon {
     /// Memorizing: three lines of text, the middle one ending at an ayah's mark; while on, the words are dashes and the
     /// mark stays (as the mode draws the page).
     Hifz,
+    /// Memorizing's flashlight: a torch on its side, with its beam while on.
+    Light,
     /// Replaying the last recording with the voice pointer.
     Replay(Play),
 }
@@ -256,62 +258,123 @@ pub fn icon_button(ui: &mut Ui, colors: &Colors, icon: Icon, on: bool) -> Respon
             let tint = if icon == Icon::Listen(Mic::Trouble) { colors.danger } else { ink };
             painter.circle_filled(rect.center(), rect.width() / 2.0, Colors::faint(tint, 0.12));
         }
-        let stroke = Stroke::new(1.8, ink);
-        let c = rect.center();
-        match icon {
-            Icon::Search => {
-                painter.circle_stroke(c + vec2(-1.2, -1.2), 5.8, stroke);
-                painter.line_segment([c + vec2(3.2, 3.2), c + vec2(7.2, 7.2)], stroke);
+        glyph(painter, colors, rect, icon, on, ink);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Toggles as icons in a capsule, in the look of the header's Surah | Juz | Page: on the page's colour in a thin border,
+/// each one filled with the accent while on. `(icon, on, enabled)`; one not enabled is faint and only says why.
+pub fn icon_segments<const N: usize>(ui: &mut Ui, colors: &Colors, icons: [(Icon, bool, bool); N]) -> [Response; N] {
+    let (size, pad) = Pill::Segment { on: false }.metrics();
+    // As tall as a capsule of words.
+    let high = layout(ui.painter(), "Page", size, Color32::PLACEHOLDER, f32::INFINITY).size().y + 2.0 * pad.y;
+    let segment = vec2(high + 2.0 * TIGHT, high);
+    let (rect, _) = ui.allocate_exact_size(vec2(segment.x * N as f32, high) + Vec2::splat(2.0 * INSET), Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(255), colors.bg, Stroke::new(1.0, colors.border), StrokeKind::Inside);
+    let at = |k: usize| Rect::from_min_size(rect.min + Vec2::splat(INSET) + vec2(segment.x * k as f32, 0.0), segment);
+    // Neighbours both on are filled as one, with no waist between them.
+    let lit = |k: usize| icons[k].1 && icons[k].2;
+    let mut k = 0;
+    while k < N {
+        let end = (k..N).take_while(|&j| lit(j)).last();
+        if let Some(end) = end {
+            ui.painter().rect_filled(at(k).union(at(end)), CornerRadius::same(255), colors.accent);
+        }
+        k = end.unwrap_or(k) + 1;
+    }
+    std::array::from_fn(|k| {
+        let (icon, on, enabled) = icons[k];
+        let at = at(k);
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let response = ui.interact(at, ui.make_persistent_id(("icon segment", k)), sense);
+        let hot = response.hovered() || response.has_focus();
+        let ink = match (enabled, on) {
+            (false, _) => Colors::faint(colors.muted, 0.45),
+            (true, true) => colors.on_accent,
+            (true, false) if hot => colors.fg,
+            (true, false) => colors.muted,
+        };
+        glyph(ui.painter(), colors, at, icon, on && enabled, ink);
+        if enabled { response.on_hover_cursor(CursorIcon::PointingHand) } else { response }
+    })
+}
+
+/// An icon in `rect`, in `ink`.
+fn glyph(painter: &Painter, colors: &Colors, rect: Rect, icon: Icon, on: bool, ink: Color32) {
+    let stroke = Stroke::new(1.8, ink);
+    let c = rect.center();
+    match icon {
+        Icon::Search => {
+            painter.circle_stroke(c + vec2(-1.2, -1.2), 5.8, stroke);
+            painter.line_segment([c + vec2(3.2, 3.2), c + vec2(7.2, 7.2)], stroke);
+        }
+        Icon::Settings => {
+            // A cog: a hub, a rim and eight teeth.
+            painter.circle_stroke(c, 2.6, stroke);
+            painter.circle_stroke(c, 6.0, stroke);
+            for i in 0..8 {
+                let dir = Vec2::angled(i as f32 * std::f32::consts::TAU / 8.0);
+                painter.line_segment([c + dir * 6.4, c + dir * 8.8], Stroke::new(2.6, stroke.color));
             }
-            Icon::Settings => {
-                // A cog: a hub, a rim and eight teeth.
-                painter.circle_stroke(c, 2.6, stroke);
+        }
+        Icon::Close => {
+            painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
+            painter.line_segment([c + vec2(5.0, -5.0), c + vec2(-5.0, 5.0)], stroke);
+        }
+        Icon::Record => {
+            if on {
+                painter.circle_filled(c, 6.0, egui::Color32::from_rgb(220, 38, 38));
+            } else {
                 painter.circle_stroke(c, 6.0, stroke);
-                for i in 0..8 {
-                    let dir = Vec2::angled(i as f32 * std::f32::consts::TAU / 8.0);
-                    painter.line_segment([c + dir * 6.4, c + dir * 8.8], Stroke::new(2.6, stroke.color));
-                }
+                painter.circle_filled(c, 2.4, stroke.color);
             }
-            Icon::Close => {
-                painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
-                painter.line_segment([c + vec2(5.0, -5.0), c + vec2(-5.0, 5.0)], stroke);
-            }
-            Icon::Record => {
+        }
+        Icon::Listen(mic) => microphone(painter, colors, c, rect.width() / 2.0, mic, stroke),
+        Icon::Hifz => {
+            // Each line from the right to where it ends (the middle one at the mark, the last one short).
+            for (y, left) in [(-5.0, -8.0), (0.0, -3.6), (5.0, -2.0)] {
                 if on {
-                    painter.circle_filled(c, 6.0, egui::Color32::from_rgb(220, 38, 38));
-                } else {
-                    painter.circle_stroke(c, 6.0, stroke);
-                    painter.circle_filled(c, 2.4, stroke.color);
-                }
-            }
-            Icon::Listen(mic) => microphone(painter, colors, c, rect.width() / 2.0, mic, stroke),
-            Icon::Hifz => {
-                // Each line from the right to where it ends (the middle one at the mark, the last one short).
-                for (y, left) in [(-5.0, -8.0), (0.0, -3.6), (5.0, -2.0)] {
-                    if on {
-                        let mut x = 8.0;
-                        while x - 2.4 >= left - 0.01 {
-                            painter.line_segment([c + vec2(x, y), c + vec2(x - 2.4, y)], stroke);
-                            x -= 4.0;
-                        }
-                    } else {
-                        painter.line_segment([c + vec2(left, y), c + vec2(8.0, y)], stroke);
+                    let mut x = 8.0;
+                    while x - 2.4 >= left - 0.01 {
+                        painter.line_segment([c + vec2(x, y), c + vec2(x - 2.4, y)], stroke);
+                        x -= 4.0;
                     }
+                } else {
+                    painter.line_segment([c + vec2(left, y), c + vec2(8.0, y)], stroke);
                 }
-                painter.circle_stroke(c + vec2(-6.4, 0.0), 2.0, Stroke::new(1.4, ink));
             }
-            Icon::Replay(Play::Playing) => {
-                painter.rect_filled(Rect::from_center_size(c, Vec2::splat(9.0)), CornerRadius::same(2), ink);
-            }
-            Icon::Replay(play) => {
-                painter.add(Shape::closed_line(vec![c + vec2(-3.5, -5.5), c + vec2(5.5, 0.0), c + vec2(-3.5, 5.5)], stroke));
-                if let Play::Starting(turn) = play {
-                    spinner(painter, colors, c, rect.width() / 2.0, turn);
+            painter.circle_stroke(c + vec2(-6.4, 0.0), 2.0, Stroke::new(1.4, ink));
+        }
+        Icon::Light => {
+            // A torch held aslant, its lens up to the left (the way the lines are read): a long handle, a short neck
+            // widening to the head. On, filled, with its beam (centred with it); off, an outline centred on its own.
+            // (Along the torch from the head's end of the handle, `x`; across it, `y`.)
+            let (along, across) = (Vec2::angled(30f32.to_radians()), Vec2::angled(120f32.to_radians()));
+            let at = |x: f32, y: f32| c + vec2(2.0, 2.5) + x * along + y * across;
+            let quad = |x0: f32, y0: f32, x1: f32, y1: f32| vec![at(x0, -y0), at(x1, -y1), at(x1, y1), at(x0, y0)];
+            if on {
+                painter.add(Shape::convex_polygon(quad(-6.2, 2.8, -13.0, 7.0), Colors::faint(ink, 0.55), Stroke::NONE));
+                // (Overlapping, so no seam shows between the parts.)
+                for part in [quad(10.0, 1.8, -0.3, 1.8), quad(0.2, 1.8, -1.4, 3.6), quad(-1.2, 3.6, -5.2, 3.6)] {
+                    painter.add(Shape::convex_polygon(part, ink, Stroke::NONE));
                 }
+            } else {
+                let outline = [(10.0, -1.8), (0.0, -1.8), (-1.2, -3.6), (-5.2, -3.6), (-5.2, 3.6), (-1.2, 3.6), (0.0, 1.8), (10.0, 1.8)].map(|(x, y)| at(x, y));
+                let by = c - Rect::from_points(&outline).center();
+                painter.add(Shape::closed_line(outline.map(|p| p + by).to_vec(), stroke));
+            }
+        }
+        Icon::Replay(Play::Playing) => {
+            painter.rect_filled(Rect::from_center_size(c, Vec2::splat(9.0)), CornerRadius::same(2), ink);
+        }
+        Icon::Replay(play) => {
+            painter.add(Shape::closed_line(vec![c + vec2(-3.5, -5.5), c + vec2(5.5, 0.0), c + vec2(-3.5, 5.5)], stroke));
+            if let Play::Starting(turn) = play {
+                spinner(painter, colors, c, rect.width() / 2.0, turn);
             }
         }
     }
-    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// A quarter of the rim of a disc (centre `c`, radius `r`), just inside it, `turn` (0..1) through its turn clockwise.
@@ -476,5 +539,47 @@ mod tests {
         let Some(Shape::Path(half)) = liquid(c, r, 0.5, Color32::RED) else { panic!() };
         let ends = (half.points[0], half.points[half.points.len() - 1]);
         assert!(ends.0.distance(pos2(c.x + r, c.y)) < 1e-3 && ends.1.distance(pos2(c.x - r, c.y)) < 1e-3);
+    }
+
+    /// The accent fills an icon capsule draws for its icons `(on, enabled)`, and the segments' rects.
+    fn accent_fills(icons: [(bool, bool); 3]) -> (Vec<Rect>, Vec<Rect>) {
+        let (ctx, settings) = (egui::Context::default(), quran_core::settings::Settings::default());
+        let colors = Colors::of(&settings, false);
+        let mut segments = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let r = icon_segments(ui, &colors, icons.map(|(on, enabled)| (Icon::Light, on, enabled)));
+            segments = r.iter().map(|r| r.rect).collect();
+        });
+        out.textures_delta.clear();
+        let fills = out.shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Rect(r) if r.fill == colors.accent => Some(r.rect),
+            _ => None,
+        });
+        (fills.collect(), segments)
+    }
+
+    #[test]
+    fn the_torch_off_is_an_outline_centred_on_its_segment_in_the_icons_stroke() {
+        let (ctx, settings) = (egui::Context::default(), quran_core::settings::Settings::default());
+        let colors = Colors::of(&settings, false);
+        let mut segment = Rect::NOTHING;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| segment = icon_segments(ui, &colors, [(Icon::Light, false, true)])[0].rect);
+        out.textures_delta.clear();
+        let paths: Vec<_> = out.shapes.iter().filter_map(|s| if let Shape::Path(p) = &s.shape { Some(p) } else { None }).collect();
+        assert!(paths.len() == 1 && paths[0].closed && paths[0].stroke.width == 1.8, "{paths:?}");
+        let middle = Rect::from_points(&paths[0].points).center();
+        assert!(middle.distance(segment.center()) < 0.01, "{middle:?} {segment:?}");
+        assert!(!out.shapes.iter().any(|s| matches!(s.shape, Shape::Circle(_))), "no dot too small to see");
+    }
+
+    #[test]
+    fn neighbours_both_on_are_filled_as_one_with_no_waist() {
+        let (fills, s) = accent_fills([(true, true), (true, true), (false, true)]);
+        assert_eq!(fills, [s[0].union(s[1])]);
+        let (fills, s) = accent_fills([(true, true), (false, true), (true, true)]);
+        assert_eq!(fills, [s[0], s[2]]);
+        // One not enabled is not filled, on or not (nor is its neighbour joined to it).
+        let (fills, s) = accent_fills([(true, false), (true, true), (true, true)]);
+        assert_eq!(fills, [s[1].union(s[2])]);
     }
 }

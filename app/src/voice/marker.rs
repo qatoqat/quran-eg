@@ -7,11 +7,13 @@ use std::collections::VecDeque;
 
 use egui::epaint::RectShape;
 use egui::{Color32, CornerRadius, LayerId, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
+use quran_core::reference::verses_in;
 use quran_core::settings::Voice as Settings;
 use quran_core::settings::palette::parse_hex;
 use quran_core::view::WordRef;
 
 use super::Steer;
+use super::ear::Ear;
 use super::follow::{Like, Offer, Pages, Stray, Verdict, near};
 use super::hold::Hold;
 use super::keep::{Keep, edges, line_of};
@@ -100,6 +102,15 @@ pub struct Marker {
     line_y: Option<f32>,
     /// Where the dot was drawn last, and its line's height (the glow's lens follows it).
     drawn: Option<(Pos2, f32)>,
+    /// The word memorizing's flashlight lights, how much, and how many words before it were recited in a row up to it:
+    /// the last word heard for sure (`ear`), once the pointer is on it or past it.
+    lit: Option<(Loc, f32, u8)>,
+    ear: Ear,
+    /// The flashlight's own fade: out and in with the pointer parked at an ayah's end, not with the dot on a new line.
+    lamp: f32,
+    /// The word heard for sure whose light went out with the pointer at an ayah's end (`Ear::which`): it stays out when
+    /// the pointer comes back on, until another word is heard (no word blinks out and in again).
+    dark: Option<u32>,
     /// When to take the reader to a place heard off screen.
     pages: Pages,
     keep: Keep,
@@ -280,14 +291,17 @@ fn range_rects(
 /// there from it or weighed one against the other, or went on there at the very word the reader had come to (look-alike
 /// ayahs share their words up to where they part, as 62:7 and 2:95 do), or when it is al-Fatihah after a basmala that
 /// opened another surah (the listener chaining the basmala as al-Fatihah's first ayah); the reader is not taken there by
-/// itself. Another ayah alike, from an ayah, and not near a place the reading jumped away from (`jumped`): where the
-/// reader may have slid into from it (`slides`: when such slides are marked).
+/// itself. (At that word in the ayah followed itself, or the next, the reading is going on there: the view moved off it,
+/// as a reader's scroll does.) Another ayah alike, from an ayah, and not near a place the reading jumped away from
+/// (`jumped`): where the reader may have slid into from it (`slides`: when such slides are marked).
 fn alike(h: &Heard, seen: Option<Loc>, jumped: &VecDeque<(f32, f64)>, slides: bool) -> Like {
     let Some((s, a, w)) = seen else { return Like::Not };
     let ayah = |l: &Loc| (l.0, l.1);
+    let next = verses_in(s).map(|n| if a < n { (s, a + 1) } else { (s + 1, 1) });
+    let going_on = ayah(&h.loc) == (s, a) || Some(ayah(&h.loc)) == next;
     let sounds = h.slid.is_some_and(|(_, to)| ayah(&to) == ayah(&h.loc))
         || h.alts.iter().any(|l| ayah(l) == (s, a))
-        || (h.loc.2 >= 3 && (w..=w + 2).contains(&h.loc.2))
+        || (!going_on && h.loc.2 >= 3 && (w..=w + 2).contains(&h.loc.2))
         || (a == 0 && h.loc.0 == 1);
     let other = s > 0 && a > 0 && h.loc.1 > 0 && ayah(&h.loc) != (s, a) && !jumped.iter().any(|j| near(h.word, j.0 as u32));
     match (sounds, slides && other) {
@@ -350,6 +364,11 @@ impl Marker {
         self.skipped.moved(words);
     }
 
+    /// The place read is kept in view again, wherever the view was left.
+    pub fn follow(&mut self) {
+        self.keep.follow();
+    }
+
     /// The words the reading went past unread.
     pub fn skipped(&mut self) -> &mut Skipped {
         &mut self.skipped
@@ -364,6 +383,13 @@ impl Marker {
         let to = self.pages.stray()?.to;
         self.pages.go();
         Some(WordRef { chapter: to.0, verse: to.1, word: to.2 })
+    }
+
+    /// The word memorizing's flashlight lights this frame, how much, and how many words before it may light with it, if
+    /// it is on screen: the last word heard for sure (`ear`), while the pointer is on it or past it (none while it is
+    /// behind: no word before it is recited).
+    pub fn lit(&self) -> Option<(Loc, f32, u8)> {
+        self.lit
     }
 
     /// The glow's lens at the dot, if it glows.
@@ -419,6 +445,7 @@ impl Marker {
         if let Some(r) = reading(&h.state) {
             self.skipped.heard(&h, r, held, pace, params.skipped, now);
         }
+        self.ear.heard(&h, reading(&h.state));
         self.last = Some(h);
         self.news();
         jump
@@ -443,7 +470,13 @@ impl Marker {
         self.news();
     }
 
-    /// The reader's voice came or went, or a silence began or ended (the link's presence), at clock time `now`.
+    /// The reader's voice came or went (`present`, the audio time of its last loud level `loud`) at clock time `now`, for
+    /// the flashlight, whatever the pointer's settings: a word whose last letter was heard is recited once the reader
+    /// stops after it.
+    pub fn presence(&mut self, present: bool, loud: Option<f32>, now: f64) {
+        self.ear.voice(present, loud, now);
+    }
+
     /// The link's news of the voice at clock time `now`: present or not, in a silence or not, and the audio time of its
     /// last loud level (none in the preview, whose reports have no audio time).
     pub fn voice(&mut self, heard: Heard2, loud: Option<f32>, now: f64) {
@@ -527,6 +560,7 @@ impl Marker {
         let dt = self.step(now, stage.dt);
         // (At rest, unless something drawn is found on its way below.)
         (self.ticked, self.news, self.due) = (Some((now, false)), false, None);
+        self.ear.tick(now);
         self.lead.view(words, area, ctx.input(|i| i.pointer.hover_pos()));
         // The words gone past unread (and those a slide into a look-alike left), under the range (painted first on its
         // layer) wherever the pointer is; they change only with news, and ask for no frames.
@@ -547,7 +581,7 @@ impl Marker {
         let far_wait = f64::from(settings.far_wait_ms) / 1000.0;
         let mut shown = Shown { offer: self.pages.offer(now, far_wait).filter(|_| settings.auto_scroll), ..Shown::default() };
         shown.steer.lead = self.takbir_to.take().filter(|_| settings.auto_scroll);
-        self.drawn = None;
+        (self.drawn, self.lit) = (None, None);
         // The pointer runs on no further than the end of the ayah being read (readers stop there).
         if let Some(h) = &self.last
             && let Ok(at) = words.binary_search_by(|(l, ..)| l.cmp(&h.loc))
@@ -628,6 +662,14 @@ impl Marker {
         let out = self.follower.faded(now, &params);
         self.fade = fade_step(self.fade, out, dt);
         let shade = self.fade * self.follower.dim(now) * (1.0 - self.out);
+        self.lamp = fade_step(self.lamp, out, dt);
+        let light = self.lamp * self.follower.dim(now) * (1.0 - self.out);
+        let which = self.ear.which();
+        if out && light < 0.5 {
+            self.dark = which;
+        }
+        let behind = u8::try_from(self.ear.behind()).unwrap_or(u8::MAX);
+        self.lit = self.ear.word(words).filter(|&j| i >= j && (out || which != self.dark)).map(|j| (words[j].0, light, behind));
         let r = &settings.range;
         // The range's height, padding beyond the words and least width on word `i`'s line, and what a frame draws.
         let size = |i: usize| {
@@ -673,7 +715,8 @@ impl Marker {
         // A wait or a pause that is to end asks for a frame then; the listener's news wakes the app otherwise.
         let timer = self.follower.wake(now, &params);
         self.due = timer.map(|secs| now + f64::from(secs));
-        shown.wake = match [soon, timer].into_iter().flatten().reduce(f32::min) {
+        // (And the word heard for sure that waits for the voice to stay gone.)
+        shown.wake = match [soon, timer, self.ear.due(now)].into_iter().flatten().reduce(f32::min) {
             Some(secs) if secs <= FIRST => Wake::Now,
             Some(secs) => Wake::After(secs),
             None => Wake::Rest,
@@ -790,6 +833,216 @@ mod tests {
         // The reader moving the view lets it scroll again.
         m.reader_moved(&words);
         assert!(shown_at(&ctx, &mut m, &settings, &words, (3.1, None), 100.0).0.steer.scroll > 0.0);
+    }
+
+    /// A plan whose evidence is word `w` (index in the Quran) at `letter` (of 4), waiting there.
+    fn on(seq: u32, w: u32, letter: u16) -> Plan {
+        let at = w as f32 + (f32::from(letter) + 0.5) / 4.0;
+        Plan { seq, age: 0.0, ev: (w, letter), ev_end: Some(at + 0.1), now: at, knots: Vec::new(), hold: None }
+    }
+
+    /// A Locked report on word `w` of the page (2:7:`w - 99`) at `letter`, its plan's evidence there.
+    fn sure(seq: u32, w: u32, letter: u16) -> Heard {
+        Heard { letter, plan: Some(on(seq, w, letter)), ..heard((2, 7, (w - 99) as u16), w) }
+    }
+
+    #[test]
+    fn the_word_lit_is_the_one_heard_for_sure_drawn_or_not_and_none_off_screen() {
+        let (words, ctx) = (page(), egui::Context::default());
+        for (dot, range) in [(true, true), (false, true), (false, false)] {
+            let mut settings = Settings::default();
+            (settings.pointer.enabled, settings.range.enabled) = (dot, range);
+            let mut m = Marker::default();
+            m.heard(sure(1, 104, 1), 0.0, &Params::of(&settings));
+            m.heard(sure(2, 105, 0), 0.0, &Params::of(&settings));
+            let mut t = 0.0;
+            while t < 1.0 {
+                shown_at(&ctx, &mut m, &settings, &words, (t, Some(1.0 / 60.0)), 400.0);
+                t += 1.0 / 60.0;
+            }
+            assert!(m.lit().is_some_and(|(at, shade, _)| at == (2, 7, 5) && shade > 0.99), "{dot} {range}: {:?}", m.lit());
+            m.heard(heard((3, 1, 1), 500), 1.0, &Params::of(&settings));
+            shown_at(&ctx, &mut m, &settings, &words, (1.02, Some(1.0 / 60.0)), 400.0);
+            assert_eq!(m.lit(), None, "{dot} {range}: off screen");
+        }
+    }
+
+    /// Frames at 60 a second over `words` from `from` for `secs`, `m` hearing `news` (at its time) on the way: the word
+    /// the dot was on and the word lit, at each.
+    fn lit_frames(m: &mut Marker, settings: &Settings, from: f64, secs: f64, news: Vec<(f64, Heard)>) -> Vec<(Option<Loc>, Option<Loc>)> {
+        lit_frames_over(&page(), m, settings, from, secs, news)
+    }
+
+    fn lit_frames_over(words: &[Slot], m: &mut Marker, settings: &Settings, from: f64, secs: f64, news: Vec<(f64, Heard)>) -> Vec<(Option<Loc>, Option<Loc>)> {
+        lit_frames_gone(words, m, settings, (from, secs), news, None)
+    }
+
+    /// The same, the voice gone at `gone` (clock time and its last loud level, the same clock as the audio's here).
+    fn lit_frames_gone(words: &[Slot], m: &mut Marker, settings: &Settings, (from, secs): (f64, f64), mut news: Vec<(f64, Heard)>, mut gone: Option<(f64, f32)>) -> Vec<(Option<Loc>, Option<Loc>)> {
+        let (ctx, params) = (egui::Context::default(), Params::of(settings));
+        let mut out = Vec::new();
+        for k in 0..(secs * 60.0).round() as i32 {
+            let t = from + f64::from(k) / 60.0;
+            while news.first().is_some_and(|n| n.0 <= t) {
+                m.heard(news.remove(0).1, t, &params);
+            }
+            if let Some((_, loud)) = gone.take_if(|g| g.0 <= t) {
+                m.presence(false, Some(loud), t);
+            }
+            let (shown, _) = shown_at(&ctx, m, settings, words, (t, Some(1.0 / 60.0)), 400.0);
+            let dot = shown.at.and_then(|p| words.iter().find(|w| w.1.x_range().contains(p.x) && w.1.y_range().contains(p.y)).map(|w| w.0));
+            out.push((dot, m.lit().map(|l| l.0)));
+        }
+        out
+    }
+
+    /// Manual movement: the pointer runs on up to half a word past the evidence, and takes every report at once.
+    fn manual() -> Settings {
+        let mut settings = Settings { tuned: false, ..Settings::default() };
+        (settings.motion.follow_tajweed, settings.motion.stale_wait_ms, settings.motion.stop_at_line_end, settings.motion.max_ahead) = (true, 0, false, 5);
+        settings
+    }
+
+    #[test]
+    fn the_flashlight_lights_no_word_before_it_is_heard_for_sure() {
+        let settings = manual();
+        // Locked on 103's (2:7:4's) last letter, its plan running on into 104 (2:7:5): the dot goes on, the light stays
+        // on 102 (103 begun) while the voice goes on, and is on 103 once the voice has been gone a moment (1.2 s, its
+        // last loud level 1.0 s; the clock is the audio's here).
+        let run_on = Plan { seq: 2, age: 0.0, ev: (103, 3), ev_end: Some(103.95), now: 103.8, knots: vec![(0.3, 0.4), (0.8, 0.6)], hold: None };
+        let mut m = Marker::default();
+        let news = vec![(0.0, sure(0, 102, 2)), (0.02, sure(1, 103, 2)), (0.05, Heard { letter: 3, t: 0.05, plan: Some(run_on), ..heard((2, 7, 4), 103) })];
+        let frames = lit_frames_gone(&page(), &mut m, &settings, (0.0, 1.8), news, Some((1.2, 1.0)));
+        assert!(frames.iter().any(|f| f.0 == Some((2, 7, 5))), "the dot ran on: {frames:?}");
+        assert!(frames[2..72].iter().all(|f| f.1 == Some((2, 7, 3))) && frames[86..].iter().all(|f| f.1 == Some((2, 7, 4))), "{frames:?}");
+        // A report ahead of the evidence (the display lead): the evidence's word.
+        let mut m = Marker::default();
+        let news = vec![(0.0, Heard { plan: Some(on(1, 103, 1)), ..heard((2, 7, 5), 104) }), (0.3, Heard { plan: Some(on(2, 104, 0)), ..heard((2, 7, 6), 105) })];
+        let frames = lit_frames(&mut m, &settings, 0.0, 0.6, news);
+        assert!(frames.iter().all(|f| f.1.is_none_or(|l| l == (2, 7, 4))) && frames.last().unwrap().1.is_some(), "{frames:?}");
+        // Reports with no plan's evidence (the listener running on into the next ayah in a breath): nothing.
+        let mut m = Marker::default();
+        let news = vec![(0.0, Heard { letter: 1, ..heard((2, 7, 2), 101) }), (0.3, Heard { letter: 2, ..heard((2, 7, 2), 101) })];
+        assert!(lit_frames(&mut m, &settings, 0.0, 1.0, news).iter().all(|f| f.1.is_none()));
+        // A word begun: nothing; the next word begun: it. A report further on (words dropped): nothing new, even at its
+        // last letter with the voice gone (no word before it heard in its run).
+        let mut m = Marker::default();
+        let news = vec![(0.0, sure(1, 100, 1)), (0.3, sure(2, 101, 0)), (0.6, sure(3, 105, 1))];
+        let frames = lit_frames(&mut m, &settings, 0.0, 1.5, news);
+        assert!(frames[..18].iter().all(|f| f.1.is_none()) && frames[19..].iter().all(|f| f.1 == Some((2, 7, 1))), "{frames:?}");
+        assert!(frames.last().unwrap().0 >= Some((2, 7, 4)), "the dot went on: {frames:?}");
+        let frames = lit_frames_gone(&page(), &mut m, &settings, (1.5, 1.0), vec![(1.5, Heard { t: 1.5, ..sure(4, 105, 3) })], Some((1.7, 1.6)));
+        assert!(frames.last().is_some_and(|f| f.0 == Some((2, 7, 6)) && f.1 == Some((2, 7, 1))), "{frames:?}");
+        // Unsure ahead of it (Drifting): no further; lost (Searching): nothing.
+        let mut m = Marker::default();
+        let news = vec![(0.0, sure(1, 103, 1)), (0.1, sure(2, 104, 0)), (0.5, Heard { state: "Drifting".into(), ..heard((2, 7, 6), 105) })];
+        let frames = lit_frames(&mut m, &settings, 0.0, 1.5, news);
+        assert!(frames.iter().any(|f| f.0 == Some((2, 7, 6))), "the dot went on: {frames:?}");
+        assert!(frames.iter().all(|f| f.1.is_none_or(|l| l == (2, 7, 4))) && frames.last().unwrap().1.is_some(), "{frames:?}");
+        m.heard(Heard { state: "Searching".into(), ..heard((2, 7, 6), 105) }, 1.5, &Params::of(&settings));
+        assert_eq!(lit_frames(&mut m, &settings, 1.5, 0.3, Vec::new()).last().unwrap().1, None);
+    }
+
+    #[test]
+    fn a_pointer_wavering_ahead_and_back_never_lights_the_word_ahead() {
+        // 12:2 -> 12:3 -> 12:2 as the page has it: 2:7:4 sure, 2:7:5 unsure (or the dot running on with the plan),
+        // 2:7:4 sure again.
+        let settings = manual();
+        let run_on = Plan { seq: 1, age: 0.0, ev: (103, 3), ev_end: Some(103.95), now: 103.8, knots: vec![(0.3, 0.4), (0.8, 0.6)], hold: None };
+        let back = Plan { seq: 2, age: 0.0, ev: (103, 3), ev_end: Some(103.95), now: 103.9, knots: Vec::new(), hold: None };
+        for ahead in ["plan", "Tentative", "Drifting"] {
+            let mut m = Marker::default();
+            let news = vec![
+                (0.0, sure(0, 102, 1)),
+                (0.02, Heard { letter: 3, plan: Some(run_on.clone()), ..heard((2, 7, 4), 103) }),
+                (0.6, Heard { state: ahead.into(), letter: 1, ..heard((2, 7, 5), 104) }),
+                (1.2, Heard { letter: 3, plan: Some(back.clone()), ..heard((2, 7, 4), 103) }),
+            ];
+            let news = news.into_iter().filter(|n| n.1.state != "plan").collect();
+            let frames = lit_frames(&mut m, &settings, 0.0, 2.4, news);
+            assert!(frames.iter().any(|f| f.0 == Some((2, 7, 5))), "{ahead}: the dot went ahead: {frames:?}");
+            assert!(frames.iter().all(|f| f.1 != Some((2, 7, 5))), "{ahead}: {frames:?}");
+            assert_eq!(frames.last().unwrap().1, Some((2, 7, 3)), "{ahead}: 2:7:4 at its last letter, the voice going on");
+        }
+        // 2:7:5 heard (2:7:6 begun); a report a word back, on 2:7:5 (re-reading it, or the listener taking back a guess):
+        // the light goes back to 2:7:4 (no word kept through the step back), never on 2:7:6, never ahead of the dot.
+        let mut m = Marker::default();
+        let news = vec![(0.0, sure(1, 103, 1)), (0.2, sure(2, 104, 1)), (0.4, sure(3, 105, 0)), (0.6, sure(4, 105, 1)), (1.2, sure(5, 104, 1))];
+        let frames = lit_frames(&mut m, &settings, 0.0, 2.4, news);
+        assert!(frames[30..72].iter().any(|f| f.1 == Some((2, 7, 5))), "{frames:?}");
+        assert!(frames.iter().all(|f| f.1 != Some((2, 7, 6)) && f.1.is_none_or(|l| f.0 >= Some(l))), "{frames:?}");
+        assert!(frames[74..].iter().all(|f| f.1.is_none_or(|l| l == (2, 7, 4))) && frames.last().unwrap().1 == Some((2, 7, 4)), "{frames:?}");
+    }
+
+    #[test]
+    fn a_step_back_puts_the_light_out_and_it_comes_back_only_as_the_reading_goes_on() {
+        let settings = manual();
+        // Heard for sure on 2:7:5; one Locked report back on 2:7:2 (re-reading, or a wrong guess), its plan running on
+        // over two words: nothing lit (2:7:5 goes out), and never a word ahead of where the reading is heard again.
+        let run_on = Plan { seq: 3, age: 0.0, ev: (101, 1), ev_end: Some(101.5), now: 101.4, knots: vec![(0.4, 0.8), (1.0, 1.6)], hold: None };
+        let mut m = Marker::default();
+        let news = vec![(0.0, sure(1, 104, 2)), (0.1, sure(2, 105, 1)), (0.6, Heard { letter: 1, plan: Some(run_on), ..heard((2, 7, 2), 101) })];
+        let frames = lit_frames(&mut m, &settings, 0.0, 1.8, news);
+        assert_eq!(frames[30].1, Some((2, 7, 5)));
+        assert!(frames[50..].iter().any(|f| f.0 >= Some((2, 7, 3))) && frames[37..].iter().all(|f| f.1.is_none()), "{frames:?}");
+        // Read on from there (a036back's re-reading from mid-ayah): each word lit once the next is heard, in order, never
+        // one taken back and lit again (no flicker).
+        let news = (0..8).map(|k| (1.8 + 0.3 * f64::from(k), sure(4 + k, 101 + k / 2, if k % 2 == 0 { 0 } else { 2 }))).collect();
+        let frames = lit_frames(&mut m, &settings, 1.8, 3.0, news);
+        let lit: Vec<Loc> = frames.iter().filter_map(|f| f.1).collect();
+        assert!(lit.windows(2).all(|w| w[0] <= w[1]) && lit.first() == Some(&(2, 7, 2)) && lit.last() == Some(&(2, 7, 4)), "{frames:?}");
+        assert!(frames.iter().all(|f| f.1.is_none_or(|l| f.0.is_some_and(|d| d >= l))), "never ahead of the dot: {frames:?}");
+    }
+
+    #[test]
+    fn a_word_gone_out_with_the_pointer_at_an_ayahs_end_stays_out_until_the_next_is_heard() {
+        // 2:7 (100..102) on a line, 2:8 (103..105) on the next. Heard for sure on 2:7:3 (its last letter, then the voice
+        // gone at 0.3 s), the reader pausing at the ayah's end: its light fades out with the pointer; the listener running on into 2:8:1 (no plan, then 2:8:1 only begun:
+        // the word heard stays 2:7:3) brings the pointer back, not the light; 2:8:1 heard for sure (2:8:2 begun) lights
+        // it.
+        let line = |y: f32, a: u16| (1..=3).map(move |w| ((2, a, w), Rect::from_min_size(pos2(260.0 - 60.0 * f32::from(w), y), vec2(50.0, 40.0)), y + 28.0, 20.0));
+        let words: Vec<Slot> = line(0.0, 7).chain(line(40.0, 8)).collect();
+        let mut settings = Settings::default();
+        settings.motion.ayah_fade_delay_ms = 1000;
+        let on8 = |seq, letter| Heard { letter, plan: Some(on(seq, 103, letter)), ..heard((2, 8, 1), 103) };
+        let news = vec![
+            (0.0, sure(0, 101, 2)),
+            (0.02, sure(1, 102, 1)),
+            (0.05, sure(2, 102, 3)),
+            (0.3, Heard { letter: 3, state: "Paused".into(), ..heard((2, 7, 3), 102) }),
+            (3.0, Heard { letter: 1, ..heard((2, 8, 1), 103) }),
+            (4.0, on8(3, 1)),
+            (4.3, on8(4, 2)),
+            (4.6, Heard { plan: Some(on(5, 104, 0)), ..heard((2, 8, 2), 104) }),
+        ];
+        let mut m = Marker::default();
+        let frames = lit_frames_gone(&words, &mut m, &settings, (0.0, 5.0), news, Some((0.3, 0.2)));
+        assert!(frames[2..30].iter().all(|f| f.1 == Some((2, 7, 2))) && frames[33].1 == Some((2, 7, 3)), "{frames:?}");
+        assert!(m.dark.is_some() && frames[180..240].iter().all(|f| f.1.is_none()), "{frames:?}");
+        assert!(frames[185..240].iter().any(|f| f.0 == Some((2, 8, 1))), "the pointer came back: {frames:?}");
+        assert!(frames[..276].iter().all(|f| f.1 != Some((2, 8, 1))) && frames.last().unwrap().1 == Some((2, 8, 1)), "{frames:?}");
+    }
+
+    #[test]
+    fn the_word_lit_keeps_its_light_while_the_dot_fades_in_on_a_new_line() {
+        // 2:7:2 heard, the dot on 2:7:3 at its line's end; the next line begun (2:7:4): 2:7:3 heard, the dot fading in on
+        // the new line meanwhile; the word lit is not dimmed with it.
+        let settings = manual();
+        let (ctx, params, words) = (egui::Context::default(), Params::of(&settings), page());
+        let mut m = Marker::default();
+        let mut news = vec![(0.0, sure(1, 101, 1)), (0.3, sure(2, 102, 0)), (0.6, sure(3, 102, 2)), (1.0, sure(4, 103, 0)), (1.3, sure(5, 103, 1))];
+        let (mut lit, mut dot) = (Vec::new(), Vec::new());
+        for k in 0..120 {
+            let t = f64::from(k) / 60.0;
+            while news.first().is_some_and(|n| n.0 <= t) {
+                m.heard(news.remove(0).1, t, &params);
+            }
+            shown_at(&ctx, &mut m, &settings, &words, (t, Some(1.0 / 60.0)), 400.0);
+            lit.push(m.lit());
+            dot.push(m.fade);
+        }
+        assert!(dot[60..].iter().any(|&f| f < 0.5), "the dot faded in on the new line: {dot:?}");
+        assert!(lit[60..].iter().all(|l| l.is_some_and(|l| l.1 > 0.99)) && lit[119].is_some_and(|l| l.0 == (2, 7, 3)), "{lit:?}");
     }
 
     /// A frame: when, where the dot was drawn and how faded, and when it asked for the next.
@@ -943,7 +1196,7 @@ mod tests {
         // Heard on the first line's last word (102), its last letter, the plan running 0.35 into the next word, the next
         // line's first; or already in it when shown (the display lead).
         for (now, stop) in [(102.8, true), (103.1, true), (102.8, false)] {
-            let to_next_line = Plan { seq: 1, age: 0.0, ev: (102, 3), ev_end: 102.95, now, knots: vec![(0.3, 0.15), (0.8, 0.5)], hold: None };
+            let to_next_line = Plan { seq: 1, age: 0.0, ev: (102, 3), ev_end: Some(102.95), now, knots: vec![(0.3, 0.15), (0.8, 0.5)], hold: None };
             let mut settings = Settings::default();
             (settings.motion.follow_tajweed, settings.motion.stale_wait_ms, settings.motion.stop_at_line_end) = (true, 0, stop);
             let params = Params::of(&settings);
@@ -956,7 +1209,7 @@ mod tests {
                 // On its line throughout, faded in once and never over again.
                 assert!(drawn[20..].iter().all(|&(y, fade)| (y - 24.0).abs() < 0.5 && fade == 1.0), "{drawn:?}");
                 // Heard on the next line: it goes there (fading over, as on any line change).
-                let there = Plan { seq: 2, age: 0.0, ev: (103, 0), ev_end: 103.2375, now: 103.1, knots: vec![(0.3, 0.1)], hold: None };
+                let there = Plan { seq: 2, age: 0.0, ev: (103, 0), ev_end: Some(103.2375), now: 103.1, knots: vec![(0.3, 0.1)], hold: None };
                 m.heard(Heard { letter: 0, plan: Some(there), ..heard((2, 7, 4), 103) }, 1.5, &params);
                 let after = frames(&mut m, &settings, 1.5, 1.0);
                 assert!(after.last().is_some_and(|&(y, fade)| (y - 64.0).abs() < 0.5 && fade == 1.0), "{after:?}");

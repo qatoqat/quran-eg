@@ -390,7 +390,7 @@ impl Script {
                 (vec![(HORIZON, 0.95 * pace * HORIZON)], None)
             }
         };
-        Plan { seq, age: 0.0, ev: (word, letter), ev_end, now, knots, hold }
+        Plan { seq, age: 0.0, ev: (word, letter), ev_end: Some(ev_end), now, knots, hold }
     }
 
     /// What the voice's level says as the reader reads, holds and pauses (none without `levels`), as the link's

@@ -60,7 +60,8 @@ impl Installed {
         let moved = self.key.as_ref().is_none_or(|k| k.0 != dir || k.1 != model);
         if moved || now - self.looked >= LOOK_AGAIN {
             self.looked = now;
-            let files = [model.join("README.txt"), model.join("model.bpk"), dir.join("qv")];
+            let weights = weights(&model).unwrap_or_else(|| model.join("model.bpk"));
+            let files = [model.join("README.txt"), weights, dir.join("qv")];
             let key = (dir.to_path_buf(), model.clone(), files.map(|f| stamp(&f)));
             if self.key.as_ref() != Some(&key) {
                 if moved {
@@ -97,11 +98,16 @@ impl Installed {
 fn models(dir: &Path) -> Vec<Model> {
     let found = std::fs::read_dir(dir.join("models")).into_iter().flatten().flatten().filter_map(|entry| {
         let name = quran_core::settings::storage::sanitize_model(entry.file_name().to_str()?)?;
-        entry.path().join("model.bpk").is_file().then(|| described(&entry.path(), name))
+        weights(&entry.path()).map(|_| described(&entry.path(), name))
     });
     let mut found: Vec<Model> = found.collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
     std::iter::once(described(&dir.join("model"), String::new())).chain(found).collect()
+}
+
+/// The weights of the model in `dir`: a chunked model's `model.bpk`, else a banded one's `model.qvw`.
+pub(super) fn weights(dir: &Path) -> Option<PathBuf> {
+    ["model.bpk", "model.qvw"].into_iter().map(|f| dir.join(f)).find(|f| f.is_file())
 }
 
 /// A model by its README: its name, and what it is.
@@ -120,7 +126,7 @@ fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
 
 /// The listener in `dir` and its model in `model`, read from their files (they are hashed).
 fn read(dir: &Path, model: &Path) -> Lines {
-    let model = match md5_start(&model.join("model.bpk")) {
+    let model = match weights(model).and_then(|w| md5_start(&w)) {
         Some(md5) => format!("{}, md5 {md5}", model_name(model)),
         None => "not installed".into(),
     };
@@ -211,6 +217,10 @@ mod tests {
         std::fs::rename(dir.join("model"), dir.join("model.p2")).unwrap();
         std::os::unix::fs::symlink("model.p2", dir.join("model")).unwrap();
         assert_eq!(read(&dir, &dir.join("model")).model, "model.p2, md5 90015098");
+        // A banded model: its model.qvw.
+        std::fs::remove_file(dir.join("model.p2/model.bpk")).unwrap();
+        std::fs::write(dir.join("model.p2/model.qvw"), "abcd").unwrap();
+        assert_eq!(read(&dir, &dir.join("model")).model, "model.p2, md5 e2fc714c");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -261,10 +271,13 @@ mod tests {
         let dir = scratch("models");
         std::fs::write(dir.join("model/model.bpk"), "abc").unwrap();
         std::fs::write(dir.join("model/README.txt"), "personal-p2 (installed)\nYour own.\n").unwrap();
-        for (name, readme) in [("h-a", Some("\nGeneric H-A\nRound H, arm A.\nCautious.\nMore.\n")), ("g-b", None), ("empty", None)] {
+        let readmes = [("h-a", Some("\nGeneric H-A\nRound H, arm A.\nCautious.\nMore.\n")), ("g-b", None), ("empty", None), ("sw-r0", Some("sw R0\nBanded.\n"))];
+        for (name, readme) in readmes {
             std::fs::create_dir_all(dir.join("models").join(name)).unwrap();
-            if name != "empty" {
-                std::fs::write(dir.join("models").join(name).join("model.bpk"), "x").unwrap();
+            match name {
+                "empty" => {}
+                "sw-r0" => std::fs::write(dir.join("models").join(name).join("model.qvw"), "x").unwrap(),
+                _ => std::fs::write(dir.join("models").join(name).join("model.bpk"), "x").unwrap(),
             }
             if let Some(readme) = readme {
                 std::fs::write(dir.join("models").join(name).join("README.txt"), readme).unwrap();
@@ -273,7 +286,8 @@ mod tests {
         std::fs::write(dir.join("models/stray.txt"), "not a model").unwrap();
         let list = models(&dir);
         let names: Vec<(&str, &str, &str)> = list.iter().map(|m| (m.name.as_str(), m.title.as_str(), m.about.as_str())).collect();
-        assert_eq!(names, [("", "personal-p2 (installed)", "Your own."), ("g-b", "g-b", ""), ("h-a", "Generic H-A", "Round H, arm A.\nCautious.")]);
+        let want = [("", "personal-p2 (installed)", "Your own."), ("g-b", "g-b", ""), ("h-a", "Generic H-A", "Round H, arm A.\nCautious."), ("sw-r0", "sw R0", "Banded.")];
+        assert_eq!(names, want);
         // No models folder: the installed one alone, even when missing.
         assert_eq!(models(&dir.join("nowhere")).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), [""]);
         std::fs::remove_dir_all(&dir).unwrap();

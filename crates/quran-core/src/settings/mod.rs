@@ -491,6 +491,12 @@ pub struct Settings {
     /// (pause marks, rub el hizb, sajdah), and so are the meanings and translations, each keeping its place; a word
     /// clicked shows until it is clicked again. Only what is drawn changes: not what is asked of the API, nor the layout.
     pub hifz: bool,
+    /// Memorizing, the flashlight: the words under the mouse, and the words the voice pointer has heard read, fade in,
+    /// and out again once it has gone on (a word clicked stays shown). No word is lit before it is heard.
+    pub hifz_light: bool,
+    /// How far the flashlight reaches either side of its word on the line, in words, 0..=2; the voice pointer's only
+    /// behind it, over the words recited in a row up to it (never a word skipped).
+    pub light_reach: u8,
 }
 
 impl Default for Settings {
@@ -514,6 +520,8 @@ impl Default for Settings {
             voice: Voice::default(),
             offline_offered: false,
             hifz: false,
+            hifz_light: false,
+            light_reach: 0,
         }
     }
 }

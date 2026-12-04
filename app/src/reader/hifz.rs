@@ -1,6 +1,7 @@
 //! Memorizing (hifz): the ayahs' words hidden where they are, the mushaf's signs between them kept (the rub el hizb,
 //! pause marks, the sajdah sign). Turning the mode on or off fades the words, their meanings and the translations out
-//! or in, and a word clicked fades in or out on its own. Nothing is laid out again: only what is drawn changes.
+//! or in, and a word clicked fades in or out on its own; with the flashlight, the words under the mouse and the voice
+//! pointer too. Nothing is laid out again: only what is drawn changes.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use egui::{Id, Response, Ui};
 use quran_core::glyph::Marks;
 
+use super::light::Light;
 use super::paint::Slot;
 use crate::sheet::Part;
 
@@ -29,21 +31,25 @@ pub struct Veil {
     revealed: HashSet<Loc>,
     /// Words clicked a moment ago: when, and how far shown they were then (they fade from there).
     flips: Vec<(Loc, f64, f32)>,
+    /// The flashlight's words, and the voice pointer's word, shade and words recited before it (as drawn last frame).
+    light: Light,
+    voice: Option<(Loc, f32, u8)>,
 }
 
 impl Default for Veil {
     fn default() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = Id::unique(("hifz", NEXT.fetch_add(1, Ordering::Relaxed)));
-        Self { id, mode: 0.0, revealed: HashSet::new(), flips: Vec::new() }
+        Self { id, mode: 0.0, revealed: HashSet::new(), flips: Vec::new(), light: Light::default(), voice: None }
     }
 }
 
 impl Veil {
-    /// A new frame, memorizing being `on`: frames are asked for while something fades; once memorizing is off and
-    /// faded out, the words shown are forgotten.
-    pub fn frame(&mut self, ctx: &egui::Context, on: bool) {
+    /// A new frame, memorizing being `on` (with the flashlight if `lit`): frames are asked for while something fades;
+    /// once memorizing is off and faded out, the words shown are forgotten.
+    pub fn frame(&mut self, ctx: &egui::Context, on: bool, lit: bool) {
         self.mode = ctx.animate_bool_with_time(self.id, on, FADE);
+        self.light.step(ctx, on && lit);
         let now = ctx.input(|i| i.time);
         self.flips.retain(|f| now - f.1 < f64::from(FADE));
         if !self.flips.is_empty() {
@@ -52,6 +58,7 @@ impl Veil {
         if self.mode == 0.0 {
             self.revealed.clear();
             self.flips.clear();
+            self.light.clear();
         }
     }
 
@@ -79,8 +86,15 @@ impl Veil {
         }
     }
 
-    /// A click on a word (of this frame's `words`) shows it or hides it again; the hand shows over one.
-    pub fn input(&mut self, ui: &Ui, pages: &Response, words: &[Slot]) {
+    /// A click on a word (of this frame's `words`) shows it or hides it again; the hand shows over one. With the
+    /// flashlight (`light`: how far it reaches), the words under the mouse and the voice pointer light up (the mouse's
+    /// only as it moves: not while the page goes by under it, nor while it drags it).
+    pub fn input(&mut self, ui: &Ui, pages: &Response, words: &[Slot], light: Option<u8>) {
+        let (mouse, voice) = if light.is_some() { (pages.hover_pos(), self.voice) } else { (None, None) };
+        let held = ui.input(|i| i.pointer.is_decidedly_dragging());
+        if self.light.aim(words, mouse, held, voice, light.unwrap_or(0)) {
+            ui.ctx().request_repaint();
+        }
         let word = |at: egui::Pos2| words.iter().find(|w| w.0.1 > 0 && w.1.contains(at)).map(|w| w.0);
         if pages.hover_pos().and_then(word).is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -91,6 +105,32 @@ impl Veil {
             self.flip(at, ui.input(|i| i.time));
             ui.ctx().request_repaint();
         }
+    }
+
+    /// The voice pointer's word the flashlight lights, and how much.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn voice(&self) -> Option<(Loc, f32, u8)> {
+        self.voice
+    }
+
+    /// The voice pointer's word to light and how much (none: no word heard on screen); whether that changed by a step
+    /// of opacity or more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_voice(&mut self, lit: Option<(Loc, f32, u8)>) -> bool {
+        let same = match (self.voice, lit) {
+            (Some(a), Some(b)) => a.0 == b.0 && a.2 == b.2 && (a.1 - b.1).abs() < 1.0 / 255.0,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !same {
+            self.voice = lit;
+        }
+        !same
+    }
+
+    /// How far the flashlight lights the word (0 … 1).
+    #[cfg(test)]
+    pub fn lit(&self, at: Loc) -> f32 {
+        self.light.level(at)
     }
 
     #[cfg(test)]
@@ -117,7 +157,7 @@ pub struct Shade<'a> {
 impl Shade<'_> {
     /// How opaque the word's letters are.
     pub fn word(&self, at: Loc) -> f32 {
-        1.0 - self.mode * (1.0 - self.veil.shown(at, self.now))
+        1.0 - self.mode * (1.0 - self.veil.shown(at, self.now).max(self.veil.light.level(at)))
     }
 
     /// How opaque meanings and translations are.
