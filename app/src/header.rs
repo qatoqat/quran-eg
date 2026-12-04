@@ -1,7 +1,6 @@
-//! The header, kept to the width of the content column: the app's name on the
-//! left; in the middle the view's title, or the search box while searching; on
-//! the right the memorizing and search buttons, the Surah | Juz | Page toggle and the settings button (and
-//! on the desktop, left of them, Listen, Record and Replay).
+//! The header, kept to the width of the content column: on the left the view's title (the app's
+//! name on the lists), or the search box while searching; on the right the search button, then
+//! (on the desktop) Replay, Record, Listen, the memorizing button, the Surah | Juz | Page toggle and the settings button.
 
 use egui::{Align, FontId, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use quran_core::view::{Location, Mode, View};
@@ -12,6 +11,8 @@ use crate::search::{Go, SearchBox};
 use crate::theme::Colors;
 
 pub const HEIGHT: f32 = 51.0;
+
+const BRAND: &str = "The Noble Quran";
 
 pub enum HeaderAction {
     Open(Location),
@@ -31,6 +32,7 @@ pub enum HeaderAction {
 /// What the header shows.
 pub struct HeaderInput {
     pub content_width: f32,
+    /// The title (or a status line) for the left; none shows the app's name.
     pub title: Option<String>,
     /// The mode of the view on screen (none for search results).
     pub mode: Option<Mode>,
@@ -43,6 +45,8 @@ pub struct HeaderInput {
     /// Memorizing: the words are hidden.
     pub hifz: bool,
     pub replay: Option<Replaying>,
+    /// There is a recording to replay (the button shows only then, or while replaying).
+    pub can_replay: bool,
 }
 
 /// The replay of the last recording, as its button shows it (desktop only).
@@ -82,15 +86,6 @@ pub fn show(ui: &mut Ui, env: &mut Env<'_>, search: &mut SearchBox, input: Heade
     let inner = Rect::from_center_size(bar.center(), vec2(width.max(100.0), bar.height()));
     let mut action = None;
 
-    // Left: the app's name, leading to the surah list.
-    let mut left = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
-    let name = kit::galley(&left, "The Noble Quran", 16.0, colors.fg, f32::INFINITY);
-    let (rect, brand) = left.allocate_exact_size(name.size(), Sense::click());
-    left.painter().galley(rect.min, name, colors.fg);
-    if brand.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        action = Some(HeaderAction::Open(View::SurahList.at(None)));
-    }
-
     // Right: settings, the toggle, search (laid out from the right).
     let mut right = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = 9.6;
@@ -99,9 +94,6 @@ pub fn show(ui: &mut Ui, env: &mut Env<'_>, search: &mut SearchBox, input: Heade
     }
     if let Some(to) = toggle(&mut right, colors, input.mode, &input.targets) {
         action = Some(HeaderAction::Open(to));
-    }
-    if kit::icon_button(&mut right, colors, Icon::Search, search.open).clicked() {
-        search.toggle();
     }
     let tip = if input.hifz {
         "Show the words again"
@@ -137,40 +129,42 @@ pub fn show(ui: &mut Ui, env: &mut Env<'_>, search: &mut SearchBox, input: Heade
         if kit::icon_button(&mut right, colors, Icon::Record, input.recording.is_some()).on_hover_text(tip).clicked() {
             action = Some(HeaderAction::ToggleRecord);
         }
-        let (play, tip) = match input.replay {
-            None => (Play::Idle, "Replay your last recording, the voice pointer following it".to_string()),
-            Some(Replaying::Starting(turn)) => (Play::Starting(turn), "Cancel the replay (its listener is starting)".into()),
-            Some(Replaying::Playing { at, of }) => (Play::Playing, format!("Stop the replay ({} of {})", clock(at), clock(of))),
-        };
-        if kit::icon_button(&mut right, colors, Icon::Replay(play), input.replay.is_some()).on_hover_text(tip).clicked() {
-            action = Some(HeaderAction::ToggleReplay);
+        if input.can_replay {
+            let (play, tip) = match input.replay {
+                None => (Play::Idle, "Replay your last recording, the voice pointer following it".to_string()),
+                Some(Replaying::Starting(turn)) => (Play::Starting(turn), "Cancel the replay (its listener is starting)".into()),
+                Some(Replaying::Playing { at, of }) => (Play::Playing, format!("Stop the replay ({} of {})", clock(at), clock(of))),
+            };
+            if kit::icon_button(&mut right, colors, Icon::Replay(play), input.replay.is_some()).on_hover_text(tip).clicked() {
+                action = Some(HeaderAction::ToggleReplay);
+            }
+        }
+        if kit::icon_button(&mut right, colors, Icon::Search, search.open).clicked() {
+            search.toggle();
         }
     }
     let tools_left = right.min_rect().left();
-    let brand_right = left.min_rect().right();
 
-    // Middle: what is being read, or the search box while searching.
+    // Left: the view's title (the app's name on the lists), leading to the surah list; the search box
+    // takes its place while searching, growing from the left.
+    let room = (tools_left - 16.0 - inner.left()).max(0.0);
     if search.open {
-        // Centred like the title, as wide as the narrower side allows.
-        let centre = inner.center().x;
-        let half = (centre - brand_right).min(tools_left - centre) - 16.0;
-        let field = Rect::from_center_size(inner.center(), vec2((2.0 * half).clamp(80.0, 352.0), 32.0));
+        let field = Rect::from_min_size(pos2(inner.left(), inner.center().y - 16.0), vec2(room.clamp(80.0, 352.0), 32.0));
         match search.ui(ui, env, field) {
             Some(Go::To(to)) => action = Some(HeaderAction::Open(to)),
             Some(Go::Results(query)) => action = Some(HeaderAction::Results(query)),
             None => {}
         }
-    } else if let Some(title) = &input.title {
-        // Centred in the header when there is room between the name and the
-        // tools, else in that room, cut short with an ellipsis if need be.
-        let room = egui::Rangef::new(brand_right + 16.0, tools_left - 16.0);
-        if room.span() > 24.0 {
-            let mut job = egui::text::LayoutJob::simple_singleline(title.clone(), FontId::proportional(16.8), colors.fg);
-            job.wrap = egui::text::TextWrapping { max_width: room.span(), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-            let text = ui.painter().layout_job(job);
-            let half = text.size().x / 2.0;
-            let centre = inner.center().x.clamp(room.min + half, (room.max - half).max(room.min + half));
-            ui.painter().galley(pos2(centre - half, inner.center().y - text.size().y / 2.0), text, colors.fg);
+    } else if room > 24.0 {
+        let title = input.title.as_deref().unwrap_or(BRAND);
+        let mut job = egui::text::LayoutJob::simple_singleline(title.to_owned(), FontId::proportional(16.0), colors.fg);
+        job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let text = ui.painter().layout_job(job);
+        let rect = Rect::from_min_size(pos2(inner.left(), inner.center().y - text.size().y / 2.0), text.size());
+        let brand = ui.interact(rect, ui.make_persistent_id("brand"), Sense::click());
+        ui.painter().galley(rect.min, text, colors.fg);
+        if brand.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            action = Some(HeaderAction::Open(View::SurahList.at(None)));
         }
     }
     action

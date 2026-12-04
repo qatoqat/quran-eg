@@ -64,6 +64,9 @@ pub struct App {
     /// Recording the recitation (header button).
     #[cfg(not(target_arch = "wasm32"))]
     recorder: Option<crate::recorder::Recorder>,
+    /// This session has a recording to replay (only its latest is kept, and it is deleted on exit).
+    #[cfg(not(target_arch = "wasm32"))]
+    recorded: bool,
     /// Following the recitation with the voice pointer (header button), or a replay of the last recording.
     #[cfg(not(target_arch = "wasm32"))]
     voice: Option<crate::voice::Voice>,
@@ -83,6 +86,9 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
+        // (Stale recordings of a session that crashed.)
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::recorder::clear();
         let settings = storage::load().unwrap_or_default();
         // Where to start: the place the app was last at, or in a browser the address it was opened with.
         #[cfg(not(target_arch = "wasm32"))]
@@ -121,6 +127,8 @@ impl App {
             location_changed: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
             recorder: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            recorded: false,
             #[cfg(not(target_arch = "wasm32"))]
             voice: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -297,7 +305,7 @@ impl App {
         let reading = Reading { view, here, last: here.or(self.last_read), juzs: &self.juzs.items, chapters: &self.chapters.items };
         let input = HeaderInput {
             content_width: settings::content_width_px(self.settings.content_width) as f32,
-            title: self.status().or_else(|| view.and_then(|v| v.title(&self.chapters.items))),
+            title: self.status().or_else(|| view.and_then(|v| self.heading(v, here))),
             mode: view.map(|v| v.mode()),
             targets: quran_core::view::Mode::ALL.map(|mode| reading.target(mode)),
             settings_open: self.settings_open,
@@ -313,8 +321,12 @@ impl App {
             hifz: self.settings.hifz,
             #[cfg(not(target_arch = "wasm32"))]
             replay: self.replay.as_ref().map(|r| r.button(now)),
+            #[cfg(not(target_arch = "wasm32"))]
+            can_replay: self.recorded || self.replay.is_some(),
             #[cfg(target_arch = "wasm32")]
             replay: None,
+            #[cfg(target_arch = "wasm32")]
+            can_replay: false,
         };
         let mut search = std::mem::take(&mut self.search);
         let action = header::show(ui, &mut self.env(), &mut search, input);
@@ -346,6 +358,23 @@ impl App {
                 ctx.request_repaint_after_secs(SAVE_DELAY as f32);
             }
         }
+    }
+
+    /// The header's title: "The Noble Quran: Juz 2 - Surah Al-Baqarah - Page 23" for where the reader is (lists have none).
+    fn heading(&self, view: quran_core::view::View, here: Option<quran_core::view::Position>) -> Option<String> {
+        use quran_core::lists::{find_chapter, juz_of};
+        view.title(&self.chapters.items)?;
+        let mut parts = Vec::new();
+        if let Some(p) = here {
+            parts.extend(juz_of(&self.juzs.items, p.at.chapter, p.at.verse).map(|j| format!("Juz {j}")));
+            parts.push(find_chapter(&self.chapters.items, p.at.chapter).map_or_else(|| format!("Surah {}", p.at.chapter), |c| format!("Surah {}", c.name_simple)));
+            if p.page > 0 {
+                parts.push(format!("Page {}", p.page));
+            }
+        } else {
+            parts.extend(view.title(&self.chapters.items));
+        }
+        Some(format!("The Noble Quran: {}", parts.join(" - ")))
     }
 
     /// What the title bar says instead of the view's title: a replay, recording, listening, or a note.
@@ -580,6 +609,7 @@ impl App {
                 None => Err("Open a surah, juz or page to record from".into()),
             },
         };
+        self.recorded |= matches!(&result, Ok(note) if note.starts_with("Saved"));
         self.note = match result {
             Ok(note) if note.is_empty() => None,
             Ok(note) => Some((note, now + 5.0)),
@@ -594,7 +624,10 @@ impl App {
             r.track(self.reader.as_ref().and_then(|x| x.position.as_ref()));
             if let Some(e) = r.error() {
                 let r = self.recorder.take().expect("recording");
-                let saved = r.finish().map_or_else(|f| format!(" ({f})"), |_| " (saved what was recorded)".into());
+                let saved = r.finish().map_or_else(|f| format!(" ({f})"), |_| {
+                    self.recorded = true;
+                    " (saved what was recorded)".into()
+                });
                 self.note = Some((format!("Microphone error: {e}{saved}"), now + 10.0));
             }
             ctx.request_repaint_after_secs(0.25);
@@ -816,6 +849,8 @@ impl eframe::App for App {
                 Err(e) => eprintln!("recording not saved: {e}"),
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::recorder::clear();
         self.save_location();
         storage::save(&self.settings);
     }
