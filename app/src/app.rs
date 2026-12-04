@@ -83,6 +83,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
+        crate::reader::lens::init(cc.gl.as_deref());
         let settings = storage::load().unwrap_or_default();
         // Where to start: the place the app was last at, or in a browser the address it was opened with.
         #[cfg(not(target_arch = "wasm32"))]

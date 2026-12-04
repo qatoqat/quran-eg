@@ -168,7 +168,7 @@ pub struct Canvas<'a> {
     pub tip: std::cell::RefCell<Option<Tip>>,
     /// The reading pointer's lens, if it glows.
     pub lens: Option<Lens>,
-    /// The page's quads inside the lens, drawn from the vivid sheet.
+    /// The page's quads inside the lens, drawn from the vivid sheet (or boosted by `lens`).
     pub vivid: std::cell::RefCell<Option<Mesh>>,
     /// Every word painted, with its location and box: the voice pointer's map.
     pub slots: std::cell::RefCell<Vec<Slot>>,
@@ -212,7 +212,7 @@ impl Canvas<'_> {
         let m = self.metrics;
         let sheet = block.sheet.as_ref();
         let mut mesh = sheet.map(|s| Mesh::with_texture(s.texture.id()));
-        *self.vivid.borrow_mut() = sheet.and_then(|s| s.vivid.as_ref()).map(|t| Mesh::with_texture(t.id()));
+        *self.vivid.borrow_mut() = sheet.filter(|s| s.spec.glow > 0).map(|s| Mesh::with_texture(s.vivid.as_ref().unwrap_or(&s.texture).id()));
         // Glyphs reach beyond their line box: a row is skipped only when well off screen.
         let reach = m.em;
         for row in &placed.rows {
@@ -229,8 +229,13 @@ impl Canvas<'_> {
             self.painter.add(Shape::mesh(mesh));
         }
         // Over them, inside the pointer's lens: the same glyphs, more vivid.
-        if let Some(mesh) = self.vivid.borrow_mut().take().filter(|m| !m.is_empty()) {
-            self.painter.add(Shape::mesh(mesh));
+        if let Some(mesh) = self.vivid.borrow_mut().take().filter(|m| !m.is_empty())
+            && let Some(sheet) = sheet
+        {
+            self.painter.add(match sheet.vivid {
+                Some(_) => Shape::mesh(mesh),
+                None => super::lens::shape(mesh, crate::pointer::boost(sheet.spec.glow), self.painter.opacity()),
+            });
         }
         if let Some(alert) = alert(block, placed) {
             // Above the page's first line, in the UI font.

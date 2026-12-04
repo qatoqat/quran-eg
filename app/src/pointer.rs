@@ -62,20 +62,27 @@ pub fn boost(glow: u8) -> (f32, f32) {
 }
 
 /// One premultiplied RGBA pixel made more vivid (CSS `saturate()` then `brightness()`).
-pub fn boosted(px: [u8; 4], (saturation, brightness): (f32, f32)) -> [u8; 4] {
+pub fn boosted(px: [u8; 4], boost: (f32, f32)) -> [u8; 4] {
     let a = f32::from(px[3]);
     if px[3] == 0 {
         return px;
     }
-    let [r, g, b] = [px[0], px[1], px[2]].map(|c| f32::from(c) / a);
-    let s = saturation;
-    let mixed = [
-        (0.213 + 0.787 * s) * r + (0.715 - 0.715 * s) * g + (0.072 - 0.072 * s) * b,
-        (0.213 - 0.213 * s) * r + (0.715 + 0.285 * s) * g + (0.072 - 0.072 * s) * b,
-        (0.213 - 0.213 * s) * r + (0.715 - 0.715 * s) * g + (0.072 + 0.928 * s) * b,
-    ];
-    let [r, g, b] = mixed.map(|c| ((c * brightness).clamp(0.0, 1.0) * a).round() as u8);
+    let rgb = [px[0], px[1], px[2]].map(|c| f32::from(c) / a);
+    let [r, g, b] = matrix(boost).map(|row| {
+        let c: f32 = row.iter().zip(rgb).map(|(m, c)| m * c).sum();
+        (c.clamp(0.0, 1.0) * a).round() as u8
+    });
     [r, g, b, px[3]]
+}
+
+/// The colour matrix of `boosted` (rows), brightness included.
+pub fn matrix((s, brightness): (f32, f32)) -> [[f32; 3]; 3] {
+    [
+        [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
+        [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
+        [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s],
+    ]
+    .map(|row| row.map(|m| m * brightness))
 }
 
 #[derive(Default)]

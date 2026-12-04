@@ -13,6 +13,7 @@
 mod blocks;
 mod chrome;
 mod hifz;
+pub mod lens;
 mod light;
 mod marks;
 mod paint;

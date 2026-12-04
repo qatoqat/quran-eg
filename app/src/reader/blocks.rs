@@ -77,7 +77,7 @@ impl Spec {
 pub struct LoadedSheet {
     pub spec: Spec,
     pub texture: TextureHandle,
-    /// The sheet with more vivid colours, shown inside the pointer's lens.
+    /// The sheet with more vivid colours, shown inside the pointer's lens (unless `lens` boosts the sheet itself).
     pub vivid: Option<TextureHandle>,
     pub sprites: HashMap<u64, Sprite>,
     /// `(ascent, descent)` of the page font in em.
@@ -349,10 +349,10 @@ impl Drawing {
             }
         }
         let sheet = self.sheet.take()?;
-        // The lens's copy, if the pointer glows and the page has colours of its own.
+        // The lens's copy, if the pointer glows, the page has colours of its own and no shader boosts them.
         let colourful = sheet.sprites.values().any(|s| s.kind == sheet::Kind::Color);
         let image = crate::sheet::image(sheet.width, sheet.height, sheet.rgba);
-        let vivid = (self.spec.glow > 0 && colourful).then(|| {
+        let vivid = (self.spec.glow > 0 && colourful && !super::lens::ready()).then(|| {
             let boost = crate::pointer::boost(self.spec.glow);
             let pixels = image.pixels.iter().map(|c| {
                 let [r, g, b, a] = crate::pointer::boosted(c.to_array(), boost);
