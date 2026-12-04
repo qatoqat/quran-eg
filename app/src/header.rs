@@ -1,8 +1,6 @@
-//! The header, kept to the width of the content column: the app's name on the
-//! left; in the middle the view's title, or the search box while searching; on
-//! the right memorizing and its flashlight (one capsule, always there), the
-//! search button, the Surah | Juz | Page toggle and the settings button (and on
-//! the desktop, left of them, Listen, Record and Replay).
+//! The header, kept to the width of the content column: on the left the view's title (the app's
+//! name on the lists), or the search box while searching; on the right the search button, then
+//! (on the desktop) Replay, Record, Listen, the memorizing button (with its flashlight beside it while memorizing), the Surah | Juz | Page toggle and the settings button.
 
 use egui::{Align, FontId, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use quran_core::view::{Location, Mode, View};
@@ -13,6 +11,8 @@ use crate::search::{Go, SearchBox};
 use crate::theme::Colors;
 
 pub const HEIGHT: f32 = 51.0;
+
+const BRAND: &str = "The Noble Quran";
 
 pub enum HeaderAction {
     Open(Location),
@@ -34,6 +34,7 @@ pub enum HeaderAction {
 /// What the header shows.
 pub struct HeaderInput {
     pub content_width: f32,
+    /// The title (or a status line) for the left; none shows the app's name.
     pub title: Option<String>,
     /// The mode of the view on screen (none for search results).
     pub mode: Option<Mode>,
@@ -48,6 +49,8 @@ pub struct HeaderInput {
     /// Memorizing's flashlight is on.
     pub light: bool,
     pub replay: Option<Replaying>,
+    /// There is a recording to replay (the button shows only then, or while replaying).
+    pub can_replay: bool,
 }
 
 /// The replay of the last recording, as its button shows it (desktop only).
@@ -87,15 +90,6 @@ pub fn show(ui: &mut Ui, env: &mut Env<'_>, search: &mut SearchBox, input: Heade
     let inner = Rect::from_center_size(bar.center(), vec2(width.max(100.0), bar.height()));
     let mut action = None;
 
-    // Left: the app's name, leading to the surah list.
-    let mut left = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
-    let name = kit::galley(&left, "The Noble Quran", 16.0, colors.fg, f32::INFINITY);
-    let (rect, brand) = left.allocate_exact_size(name.size(), Sense::click());
-    left.painter().galley(rect.min, name, colors.fg);
-    if brand.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        action = Some(HeaderAction::Open(View::SurahList.at(None)));
-    }
-
     // Right: settings, the toggle, search (laid out from the right).
     let mut right = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = 9.6;
@@ -105,27 +99,28 @@ pub fn show(ui: &mut Ui, env: &mut Env<'_>, search: &mut SearchBox, input: Heade
     if let Some(to) = toggle(&mut right, colors, input.mode, &input.targets) {
         action = Some(HeaderAction::Open(to));
     }
-    if kit::icon_button(&mut right, colors, Icon::Search, search.open).clicked() {
-        search.toggle();
-    }
     let tip = if input.hifz {
         "Show the words again"
     } else {
         "Memorize: hide the words but for the ayahs' ends and the pause marks (click a word to see it)"
     };
-    // Memorizing and its flashlight (left of it) in a capsule, the flashlight faint while not memorizing: turning
-    // memorizing on or off moves nothing.
-    let light_tip = match (input.hifz, input.light) {
-        (false, _) => "Flashlight: works while memorizing (the lines button)",
-        (true, true) => "Flashlight off",
-        (true, false) if cfg!(target_arch = "wasm32") => "Flashlight: show the words under the mouse",
-        (true, false) => "Flashlight: show the words under the mouse, and the words read as the voice pointer hears them",
-    };
-    let [light, hifz] = kit::icon_segments(&mut right, colors, [(Icon::Light, input.light, input.hifz), (Icon::Hifz, input.hifz, true)]);
-    if light.on_hover_text(light_tip).clicked() {
-        action = Some(HeaderAction::ToggleLight);
-    }
-    if hifz.on_hover_text(tip).clicked() {
+    // Memorizing in a capsule, with its flashlight on its left while memorizing is on.
+    if input.hifz {
+        let light_tip = match (input.light, cfg!(target_arch = "wasm32")) {
+            (true, _) => "Flashlight off",
+            (false, true) => "Flashlight: show the words under the mouse",
+            (false, false) => "Flashlight: show the words under the mouse, and the words read as the voice pointer hears them",
+        };
+        let [light, hifz] = kit::icon_segments(&mut right, colors, [(Icon::Light, input.light, true), (Icon::Hifz, true, true)]);
+        if light.on_hover_text(light_tip).clicked() {
+            action = Some(HeaderAction::ToggleLight);
+        }
+        if hifz.on_hover_text(tip).clicked() {
+            action = Some(HeaderAction::ToggleHifz);
+        }
+    } else if let [hifz] = kit::icon_segments(&mut right, colors, [(Icon::Hifz, false, true)])
+        && hifz.on_hover_text(tip).clicked()
+    {
         action = Some(HeaderAction::ToggleHifz);
     }
     // The microphone is the desktop app's (the web build has neither button).
@@ -154,40 +149,42 @@ pub fn show(ui: &mut Ui, env: &mut Env<'_>, search: &mut SearchBox, input: Heade
         if kit::icon_button(&mut right, colors, Icon::Record, input.recording.is_some()).on_hover_text(tip).clicked() {
             action = Some(HeaderAction::ToggleRecord);
         }
-        let (play, tip) = match input.replay {
-            None => (Play::Idle, "Replay your last recording, the voice pointer following it".to_string()),
-            Some(Replaying::Starting(turn)) => (Play::Starting(turn), "Cancel the replay (its listener is starting)".into()),
-            Some(Replaying::Playing { at, of }) => (Play::Playing, format!("Stop the replay ({} of {})", clock(at), clock(of))),
-        };
-        if kit::icon_button(&mut right, colors, Icon::Replay(play), input.replay.is_some()).on_hover_text(tip).clicked() {
-            action = Some(HeaderAction::ToggleReplay);
+        if input.can_replay {
+            let (play, tip) = match input.replay {
+                None => (Play::Idle, "Replay your last recording, the voice pointer following it".to_string()),
+                Some(Replaying::Starting(turn)) => (Play::Starting(turn), "Cancel the replay (its listener is starting)".into()),
+                Some(Replaying::Playing { at, of }) => (Play::Playing, format!("Stop the replay ({} of {})", clock(at), clock(of))),
+            };
+            if kit::icon_button(&mut right, colors, Icon::Replay(play), input.replay.is_some()).on_hover_text(tip).clicked() {
+                action = Some(HeaderAction::ToggleReplay);
+            }
         }
     }
+    if kit::icon_button(&mut right, colors, Icon::Search, search.open).clicked() {
+        search.toggle();
+    }
     let tools_left = right.min_rect().left();
-    let brand_right = left.min_rect().right();
 
-    // Middle: what is being read, or the search box while searching.
+    // Left: the view's title (the app's name on the lists), leading to the surah list; the search box
+    // takes its place while searching, growing from the left.
+    let room = (tools_left - 16.0 - inner.left()).max(0.0);
     if search.open {
-        // Centred like the title, as wide as the narrower side allows.
-        let centre = inner.center().x;
-        let half = (centre - brand_right).min(tools_left - centre) - 16.0;
-        let field = Rect::from_center_size(inner.center(), vec2((2.0 * half).clamp(80.0, 352.0), 32.0));
+        let field = Rect::from_min_size(pos2(inner.left(), inner.center().y - 16.0), vec2(room.clamp(80.0, 352.0), 32.0));
         match search.ui(ui, env, field) {
             Some(Go::To(to)) => action = Some(HeaderAction::Open(to)),
             Some(Go::Results(query)) => action = Some(HeaderAction::Results(query)),
             None => {}
         }
-    } else if let Some(title) = &input.title {
-        // Centred in the header when there is room between the name and the
-        // tools, else in that room, cut short with an ellipsis if need be.
-        let room = egui::Rangef::new(brand_right + 16.0, tools_left - 16.0);
-        if room.span() > 24.0 {
-            let mut job = egui::text::LayoutJob::simple_singleline(title.clone(), FontId::proportional(16.8), colors.fg);
-            job.wrap = egui::text::TextWrapping { max_width: room.span(), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-            let text = ui.painter().layout_job(job);
-            let half = text.size().x / 2.0;
-            let centre = inner.center().x.clamp(room.min + half, (room.max - half).max(room.min + half));
-            ui.painter().galley(pos2(centre - half, inner.center().y - text.size().y / 2.0), text, colors.fg);
+    } else if room > 24.0 {
+        let title = input.title.as_deref().unwrap_or(BRAND);
+        let mut job = egui::text::LayoutJob::simple_singleline(title.to_owned(), FontId::proportional(16.0), colors.fg);
+        job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let text = ui.painter().layout_job(job);
+        let rect = Rect::from_min_size(pos2(inner.left(), inner.center().y - text.size().y / 2.0), text.size());
+        let brand = ui.interact(rect, ui.make_persistent_id("brand"), Sense::click());
+        ui.painter().galley(rect.min, text, colors.fg);
+        if brand.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            action = Some(HeaderAction::Open(View::SurahList.at(None)));
         }
     }
     action
@@ -234,6 +231,7 @@ mod tests {
                     hifz,
                     light: false,
                     replay: None,
+                    can_replay: false,
                 };
                 action = action.take().or(show(ui, &mut env, &mut search, input));
             });
@@ -252,18 +250,16 @@ mod tests {
     }
 
     #[test]
-    fn the_flashlight_sits_by_memorizing_and_turning_it_on_moves_nothing() {
-        let (off, title_off, _) = header(false, None);
-        let (on, title_on, _) = header(true, None);
-        assert!(off.len() == 2 && off == on && title_off.is_some() && title_off == title_on, "{off:?} {on:?} {title_off:?} {title_on:?}");
-        // Memorizing's is the left one (left of the search button and Surah | Juz | Page): the flashlight its left half,
-        // memorizing its right.
-        let pair = off[0];
+    fn the_flashlight_shows_only_while_memorizing() {
+        let (off, _, _) = header(false, None);
+        let (on, _, _) = header(true, None);
+        assert!(off.len() == 2 && on.len() == 2 && off[0].width() < on[0].width(), "{off:?} {on:?}");
+        // Memorizing's is the left capsule (left of Surah | Juz | Page): the flashlight its left half, memorizing its right.
+        let pair = on[0];
         let (left, right) = (pair.left_center() + vec2(pair.width() / 4.0, 0.0), pair.right_center() - vec2(pair.width() / 4.0, 0.0));
         assert!(matches!(header(true, Some(left)).2, Some(HeaderAction::ToggleLight)));
         assert!(matches!(header(true, Some(right)).2, Some(HeaderAction::ToggleHifz)));
-        assert!(matches!(header(false, Some(right)).2, Some(HeaderAction::ToggleHifz)));
-        assert!(header(false, Some(left)).2.is_none(), "the flashlight waits for memorizing");
+        assert!(matches!(header(false, Some(off[0].center())).2, Some(HeaderAction::ToggleHifz)));
     }
 
     #[test]

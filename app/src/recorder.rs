@@ -38,6 +38,20 @@ pub fn newest() -> Option<PathBuf> {
     newest_in(&dir()?)
 }
 
+/// Deletes every recording (the session keeps only its latest, and none outlives it).
+pub fn clear() {
+    if let Some(dir) = dir() {
+        clear_in(&dir);
+    }
+}
+
+fn clear_in(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "wav" || x == "json")) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 fn newest_in(dir: &Path) -> Option<PathBuf> {
     let wavs = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "wav"));
     wavs.filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).max_by_key(|(at, _)| *at).map(|(_, path)| path)
@@ -121,6 +135,7 @@ impl Recorder {
         drop(_stream);
         let samples = samples.lock().map_err(|_| "recording buffer poisoned")?.clone();
         let dir = dir().ok_or("no data directory")?;
+        clear_in(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let wav = dir.join(format!("{stamp}.wav"));
         std::fs::write(&wav, wav_bytes(&samples, rate)).map_err(|e| format!("{}: {e}", wav.display()))?;
@@ -256,6 +271,8 @@ mod tests {
         std::fs::write(new.with_extension("json"), sidecar_json("18:46:1", 299, 48000, 3.0, &[])).unwrap();
         assert_eq!(started_at(&new), Some((WordRef { chapter: 18, verse: 46, word: 1 }, 299)));
         assert_eq!(started_at(&old), None, "no sidecar");
+        clear_in(&dir);
+        assert_eq!(newest_in(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
