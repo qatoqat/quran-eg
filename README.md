@@ -263,6 +263,9 @@ Universal Library (`static-cdn.tarteel.ai`); QUL lists no licence for them, so t
 are fetched at run time, not bundled, and until they are there the banner is a
 plain framed line with the same content.
 
+The app icon (`packaging/quran-eg.png`) is Quran.com's app logo, from
+`quran/quran.com-frontend-next` (`public/images/quran-app-logo.png`), scaled to 256 px.
+
 ## Decisions
 
 **The surah banner stays on the first line of its surah.** In the printed mushaf, 18

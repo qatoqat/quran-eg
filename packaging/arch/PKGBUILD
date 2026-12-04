@@ -34,6 +34,6 @@ package() {
   cd "$startdir/../.."
   install -Dm755 target/package/release/quran-eg "$pkgdir/usr/bin/quran-eg"
   install -Dm644 packaging/quran-eg.desktop "$pkgdir/usr/share/applications/quran-eg.desktop"
-  install -Dm644 packaging/quran-eg.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/quran-eg.svg"
+  install -Dm644 packaging/quran-eg.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/quran-eg.png"
   install -Dm644 README.md "$pkgdir/usr/share/doc/quran-eg/README.md"
 }
