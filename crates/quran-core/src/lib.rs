@@ -9,6 +9,7 @@
 //! - `integrity` + `reference`: checks that no verse or word goes missing,
 //!   against compiled-in tables (verses per surah, words per verse, page starts).
 //! - `mushaf_layout`: grouping of words into 15-line mushaf pages and lines.
+//! - `separators`: where a mushaf page gets its dashed separators (every fifth line).
 //! - `glyph`: glyph vs Unicode-text choice per word (never nothing).
 //! - `fonts`: which font files draw the mushaf and where they live.
 //! - `nav`: navigation shortcuts typed into the search box (`2:255`, `page 3`, `kahf`).
@@ -34,6 +35,7 @@ pub mod nav;
 pub mod offline;
 pub mod parse;
 pub mod reference;
+pub mod separators;
 pub mod settings;
 pub mod util;
 pub mod verse_text;

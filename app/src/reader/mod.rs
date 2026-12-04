@@ -541,6 +541,7 @@ impl Reader {
             vivid: Default::default(),
             slots: Default::default(),
             shade,
+            separators: env.settings.line_separators,
         };
         let left = (column.center().x - metrics.line_width / 2.0).round();
         let translations = env.settings.page_translations();

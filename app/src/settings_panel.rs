@@ -435,6 +435,7 @@ fn sizes(ui: &mut Ui, colors: &Colors, settings: &mut Settings) {
     range(ui, "Space between words", &mut settings.word_spacing, 0..=10, 1, "");
     range(ui, "Space above word meanings", &mut settings.meaning_spacing, 0..=10, 1, "");
     range(ui, "Line spacing", &mut settings.line_spacing, 0..=10, 1, "");
+    ui.checkbox(&mut settings.line_separators, "Dashed line after every fifth line");
     let width = format!("Content width · {} px", settings::content_width_px(settings.content_width));
     range(ui, &width, &mut settings.content_width, 0..=10, 1, "");
     help(

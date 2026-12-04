@@ -36,7 +36,9 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
 - **Settings** in a panel floating over the right edge (the page behind it is the
   live preview): theme (auto, light, dark, sepia, or custom from a background and an
   accent), mushaf font, word-by-word options, translations, text sizes, spacing
-  (between words, above the meanings, under each line), content width, a reading
+  (between words, above the meanings, under each line), a dashed line after every
+  fifth printed line of a page (not beside a banner, at a surah's end, in a run under
+  six lines, on the first two pages nor from Al-Layl on), content width, a reading
   pointer, and a font source. Saved in `~/.config/quran-eg/settings.json`, in the
   same shape quran-dx uses.
 - **Reading pointer** (optional): a dot or ring in place of the mouse cursor below

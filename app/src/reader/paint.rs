@@ -175,6 +175,8 @@ pub struct Canvas<'a> {
     /// Memorizing (or fading into or out of it): how much of the ayahs' words, meanings and translations shows, every
     /// one keeping its place. `None`: all of them.
     pub shade: Option<Shade<'a>>,
+    /// A dashed separator after every fifth line.
+    pub separators: bool,
 }
 
 /// A word on screen: its location (surah, ayah, word), its box (as tall as its line), the y of its
@@ -220,6 +222,9 @@ impl Canvas<'_> {
             }
             self.row(pos2(origin.x, top), row, &block.page, sheet, mesh.as_mut());
         }
+        if self.separators {
+            self.separators(origin, placed);
+        }
         if let Some(mesh) = mesh.filter(|m| !m.is_empty()) {
             self.painter.add(Shape::mesh(mesh));
         }
@@ -233,6 +238,17 @@ impl Canvas<'_> {
             self.painter.text(at, Align2::CENTER_CENTER, alert, FontId::proportional(12.8), self.colors.danger);
         }
         self.pill(origin, block, placed)
+    }
+
+    /// The dashed separators every fifth line, across the text's width (under the glyphs).
+    fn separators(&self, origin: Pos2, placed: &Placed) {
+        let (em, stroke) = (self.metrics.em, Stroke::new(1.0, self.colors.border));
+        for y in placed.separators.iter().map(|y| self.snap(origin.y + y)) {
+            if self.clip.y_range().contains(y) {
+                let ends = [pos2(origin.x, y), pos2(origin.x + self.metrics.line_width, y)];
+                self.painter.extend(Shape::dashed_line(&ends, stroke, em * 0.16, em * 0.12));
+            }
+        }
     }
 
     fn row(&self, at: Pos2, row: &Row, page: &PageBlock, sheet: Option<&LoadedSheet>, mut mesh: Option<&mut Mesh>) {

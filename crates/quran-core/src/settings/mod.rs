@@ -470,6 +470,8 @@ pub struct Settings {
     pub mushaf_font: MushafFont,
     /// Show each page's verse translations under the page.
     pub show_page_translation: bool,
+    /// A dashed separator after every fifth line of a mushaf page.
+    pub line_separators: bool,
     /// Optional custom font base URL (e.g. a self-hosted copy); empty = defaults.
     pub font_base_url: String,
     /// Space between words on mushaf lines, 0..=10 (2 = default look).
@@ -509,6 +511,7 @@ impl Default for Settings {
             word_by_word: WordByWord::default(),
             mushaf_font: MushafFont::TajweedV4,
             show_page_translation: false,
+            line_separators: true,
             font_base_url: String::new(),
             word_spacing: DEFAULT_WORD_SPACING,
             line_spacing: DEFAULT_LINE_SPACING,
