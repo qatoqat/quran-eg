@@ -11,9 +11,12 @@
 //! - `web` (web build only): the address bar, history and tab title.
 //! - `recorder`, `voice` (desktop only): recording the recitation, and the voice pointer that follows it.
 //! - `offline` (desktop only): the copy of the API's answers kept for reading offline.
+//! - `dev` (desktop only): hooks for measuring the app from outside.
 
 mod app;
 mod arabic;
+#[cfg(not(target_arch = "wasm32"))]
+mod dev;
 mod fonts;
 mod glyphs;
 mod header;

@@ -816,6 +816,8 @@ impl eframe::App for App {
         frames.time(&ui.ctx().clone(), || self.frame(ui));
         self.frames = frames;
         crate::stats::milestone("first-frame");
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::dev::tick(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

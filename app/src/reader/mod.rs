@@ -475,6 +475,10 @@ impl Reader {
         let pages: f32 = self.blocks.iter().map(|b| b.height).sum();
         let total = self.top_height + pages + self.bottom_height;
         self.scroll = self.scroll.clamp(0.0, (total - view).max(0.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.quiet {
+            self.scroll = crate::dev::autoscroll(&ctx, self.scroll, (total - view).max(0.0));
+        }
         // A new scale shows up in the widest line only after placing: go again.
         if self.metrics(env) != metrics {
             ctx.request_repaint();
