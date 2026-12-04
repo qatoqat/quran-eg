@@ -10,15 +10,16 @@
 //! the settings `script`, a recitation of a few lines with a listener of its own, which `player` plays
 //! through the same marker (`dock` draws the rest), so their changes can be seen at work.
 //! `installed` tells there which listener is installed and which models it can run; `ear` tells memorizing's flashlight
-//! the last word heard for sure. Tuned movement: `hold` keeps a jump
-//! ahead back until the reading goes on there; `keep` keeps the line being read in view; `skipped` marks the words the
-//! reading went past unread until they are read (those the ayah being read goes on with, when the reading went into a
+//! the last word heard for sure; `breath` holds the pointer in the gap where the reader breathed. Tuned movement:
+//! `hold` keeps a jump ahead back until the reading goes on there; `keep` keeps the line being read in view; `skipped`
+//! marks the words the reading went past unread until they are read (those the ayah being read goes on with, when the reading went into a
 //! look-alike of it); `toast` says where the reader is about to be taken, that they went into a similar ayah, which
 //! words they skipped, and, with `weak`, when the microphone hears them too faintly; `free` leaves a view the reader
 //! moved to in a silence as it is until they read on, and has the toast offer to go back to the place last read.
 //! `replay` plays the newest recording through `sound` while a listener of its own hears it, so the pointer follows it
 //! as it does the reader.
 
+mod breath;
 mod dock;
 mod ear;
 mod follow;
@@ -287,10 +288,14 @@ impl Voice {
         self.marker.seen().map(|(chapter, verse, word)| quran_core::view::WordRef { chapter, verse, word })
     }
 
-    /// The word memorizing's flashlight lights, how much, and how many words before it were recited in a row up to it
-    /// (the last word heard for sure, once the pointer is on it or past it), if it is on screen.
-    pub fn lit(&self) -> Option<(link::Loc, f32, u8)> {
-        self.marker.lit()
+    /// The trail memorizing's flashlight lights behind the pointer, if it is on screen.
+    pub fn lit(&self) -> Option<crate::reader::Trail> {
+        self.marker.lit().cloned()
+    }
+
+    /// The words on screen that bear a pause mark (sorted), where a reader may breathe.
+    pub fn set_stops(&mut self, stops: &[link::Loc]) {
+        self.marker.set_stops(stops);
     }
 
     /// The glow's lens at the dot, if it glows.

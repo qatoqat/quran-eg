@@ -62,7 +62,9 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   to where you are heard). Words read past are marked until they are read, and so are
   the next words of the ayah being read when you go on into a similar ayah (a
   mutashabih: "Went into a similar ayah", with Go back, Go there and Dismiss), each kind
-  in its own colour; memorizing shows them over the hidden words.
+  in its own colour; memorizing shows them over the hidden words. "Highlight words passed but not recognised"
+  (off by default) tints blue the words the pointer went over that the listener did not hear for sure, for
+  debugging and model training.
 - **Memorizing (hifz)**: the header's lines button hides the mushaf's words; the ayahs' ends, the signs
   between the words (pause marks, the rub el hizb ۞, the sajdah sign ۩: the page font's own glyphs, or from
   the word's text with the fallback font where the font draws a sign with the letters), the surah banners and
@@ -71,11 +73,12 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   (0.2 s), as does a word clicked, which shows until it is clicked again; the words shown are forgotten when
   memorizing ends or the view changes. The voice pointer follows over the hidden words as over the shown
   ones. Saved in the settings. The flashlight (the torch left of the lines button) fades in the words under
-  the mouse and, on the desktop, the words the voice pointer has heard recited: a word lights once you have
-  gone on to the next word, or stopped after it (by Locked reports' plan evidence: the next word begun, in a
-  run of reports a word apart at most; or its last letter heard, then the voice gone for a moment), once the
-  pointer is on it or past it, never a word not yet recited or only begun; reaching ±1 or ±2 words (the
-  voice's only behind its word, over the words recited in a row up to it: never a word skipped).
+  the mouse (reaching ±1 or ±2 words) and, on the desktop, the words behind the voice pointer: those heard
+  recited (a word counts once you have gone on to the next word, or stopped after it, by Locked reports' plan
+  evidence: the next word begun, in a run of reports a word apart at most; or its last letter heard, then the
+  voice gone for a moment) and those the pointer went over, never a word marked skipped nor one ahead of the
+  pointer. They light as a trail: whole near the pointer, fading out about a third of a line's width behind it,
+  measured along the reading (over a line's end onto the line before).
 - **Search**: suggestions under the search box (shortcuts such as `2:255`,
   `juz 30`, `page 3`, `kahf 10`, and matching verses), and a results view with
   highlighted matches and paging.
@@ -134,7 +137,12 @@ The isti'adha and, away from al-Fatiha, the basmala are heard but not pointed at
 the pointer waits for the surah to start. Closing with ṣadaqa-llāhu-l-ʿaẓīm stops
 listening (Settings › Voice). With "Fade out when you pause at an ayah's end" (on),
 a pause at an ayah's end longer than the set delay (1 s) fades the pointer out, and
-it fades in wherever you go on instead of gliding over the ayah's mark. The
+it fades in wherever you go on instead of gliding over the ayah's mark. With "Hold at a breath" (on), a breath
+at an ayah's end or at a pause mark (the voice gone, or the listener reporting a pause there) holds the pointer
+in the gap after the word, on the ayah's end mark, instead of following the listener's guesses on into the
+next ayah. When the voice is back, the listener's evidence on the next word (its first letter heard, or more of
+it) lets it go: at once when Locked and sure, moving in slowly when unsure; evidence on the words before (you
+repeat a part) keeps it there, and evidence far off lets it go to be followed as any other place. The
 listener's output goes to `listen.log` in its folder; the previous sessions' logs
 are `listen.1.log` … `listen.5.log`.
 

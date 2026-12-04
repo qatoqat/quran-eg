@@ -172,6 +172,8 @@ pub struct Canvas<'a> {
     pub vivid: std::cell::RefCell<Option<Mesh>>,
     /// Every word painted, with its location and box: the voice pointer's map.
     pub slots: std::cell::RefCell<Vec<Slot>>,
+    /// The words painted that bear a pause mark (where a reader may breathe).
+    pub stops: std::cell::RefCell<Vec<(u16, u16, u16)>>,
     /// Memorizing (or fading into or out of it): how much of the ayahs' words, meanings and translations shows, every
     /// one keeping its place. `None`: all of them.
     pub shade: Option<Shade<'a>>,
@@ -369,6 +371,9 @@ impl Canvas<'_> {
         let slot = Rect::from_min_size(pos2(left, top), vec2(word.width, m.line_height()));
         if let Some(at) = at {
             self.slots.borrow_mut().push((at, slot, baseline, m.em));
+            if cell.and_then(|c| c.text.as_deref()).is_some_and(|t| t.chars().any(quran_core::glyph::is_pause_mark)) {
+                self.stops.borrow_mut().push(at);
+            }
         }
         // "On hover": the hovered word is tinted and says what it means in a tooltip (not while memorizing).
         if m.tooltip

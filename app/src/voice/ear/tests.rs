@@ -382,7 +382,7 @@ fn the_word_heard_is_found_counting_only_the_ayahs_words() {
     let words = surah_start();
     // Heard by reports at 2:2:1 (index 30): 2:1:1 (29) and 1:7:9 (28) are 1 and 2 back, the basmala's slots between not
     // counted.
-    let ear = |at: Loc, index: u32, word: u32| Ear { heard: Some(Word { at, index, word, from: word }), count: 1, ..Ear::default() };
+    let ear = |at: Loc, index: u32, word: u32| Ear { heard: Some(Word { at, index, word, from: word }), ..Ear::default() };
     assert_eq!(ear((2, 2, 1), 30, 30).word(&words).map(|j| words[j].0), Some((2, 2, 1)));
     assert_eq!(ear((2, 2, 1), 30, 29).word(&words).map(|j| words[j].0), Some((2, 1, 1)));
     assert_eq!(ear((2, 2, 1), 30, 28).word(&words).map(|j| words[j].0), Some((1, 7, 9)));

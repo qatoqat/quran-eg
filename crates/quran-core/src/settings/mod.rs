@@ -151,6 +151,8 @@ pub struct Voice {
     pub range: VoiceRange,
     pub skipped: VoiceSkipped,
     pub similar: VoiceSimilar,
+    /// Words the pointer went over that the listener did not hear for sure are tinted blue (debugging, model training).
+    pub unheard: bool,
     pub motion: VoiceMotion,
     /// Keep the line being read in view.
     pub auto_scroll: bool,
@@ -186,6 +188,7 @@ impl Default for Voice {
             range: VoiceRange::default(),
             skipped: VoiceSkipped::default(),
             similar: VoiceSimilar::default(),
+            unheard: false,
             motion: VoiceMotion::default(),
             auto_scroll: true,
             tuned: true,
@@ -331,6 +334,8 @@ pub struct VoiceMotion {
     pub wait_ms: u16,
     /// Fade out at an ayah's end while the reader pauses there, and in where they go on.
     pub fade_at_ayah_end: bool,
+    /// A breath at an ayah's end or a pause mark holds the pointer in the gap there until the next word is heard.
+    pub hold_at_breath: bool,
     /// How long the reader must have paused there before it fades, ms 0..=10000 (0 = at once); in a silence inside an
     /// ayah, how long before it dims (`quiet_dim`).
     pub ayah_fade_delay_ms: u16,
@@ -368,6 +373,7 @@ impl Default for VoiceMotion {
             max_ahead: 5,
             wait_ms: 1500,
             fade_at_ayah_end: true,
+            hold_at_breath: true,
             ayah_fade_delay_ms: 1000,
             follow_tajweed: false,
             hold_when_quiet: false,

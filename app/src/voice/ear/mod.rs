@@ -12,6 +12,7 @@
 
 use super::link::{Heard, Loc};
 use super::motion::Reading;
+#[cfg(test)]
 use crate::reader::Slot;
 
 /// Words back from the word heard a Locked report may be for it to be taken back, not forgotten.
@@ -24,6 +25,8 @@ const LAST: f32 = 0.93;
 const STOPPED: f64 = 0.2;
 /// Seconds past the voice's last loud level a last letter's evidence may be and still be voiced.
 const VOICED: f32 = 0.1;
+/// Runs of words heard for sure kept, for the trail (the words it went over that were not heard are told apart).
+const RUNS: usize = 16;
 
 /// A word heard: the report that heard it (its place, and its index in the whole Quran), the word's index, and the first
 /// word of its run (the words from there to it were recited in a row).
@@ -53,8 +56,6 @@ struct Evidence {
 #[derive(Default)]
 pub struct Ear {
     heard: Option<Word>,
-    /// Counts the words heard (each one anew, even a word heard again after it was forgotten).
-    count: u32,
     last: Option<Count>,
     /// The first word of the run going on.
     from: u32,
@@ -63,6 +64,8 @@ pub struct Ear {
     ending: Option<(Word, f32)>,
     /// Since when (clock time) the voice is gone, and the audio time of its last loud level.
     gone: Option<(f64, Option<f32>)>,
+    /// The latest runs heard for sure (first and last word), the newest last.
+    runs: std::collections::VecDeque<(u32, u32)>,
 }
 
 impl Ear {
@@ -141,14 +144,21 @@ impl Ear {
     }
 
     fn set(&mut self, word: Option<Word>) {
-        if word.is_some_and(|w| self.heard.is_none_or(|was| was.word != w.word)) {
-            self.count = self.count.wrapping_add(1);
+        if let Some(w) = word {
+            if self.runs.back().is_some_and(|r| r.0 == w.from) {
+                self.runs.pop_back();
+            }
+            self.runs.push_back((w.from, w.word));
+            if self.runs.len() > RUNS {
+                self.runs.pop_front();
+            }
         }
         self.heard = word;
     }
 
     /// The index in `words` of the word heard for sure, if it is an ayah's word on screen (its report's word anchors the
     /// count back among them, in which only the ayahs' words count: not a basmala's).
+    #[cfg(test)]
     pub fn word(&self, words: &[Slot]) -> Option<usize> {
         let w = self.heard?;
         let mut j = words.binary_search_by(|(l, ..)| l.cmp(&w.at)).ok()?;
@@ -158,21 +168,20 @@ impl Ear {
         (words[j].0.1 > 0).then_some(j)
     }
 
-    /// How many words before the word heard were recited in a row up to it (the flashlight reaches back no further).
+    /// How many words before the word heard were recited in a row up to it.
+    #[cfg(test)]
     pub fn behind(&self) -> u32 {
         self.heard.map_or(0, |w| w.word - w.from)
     }
 
-    /// Which word heard for sure this is (another once the word heard changes, or is heard again after it was
-    /// forgotten), if there is one.
-    pub fn which(&self) -> Option<u32> {
-        self.heard.map(|_| self.count)
-    }
-
     /// The index in the whole Quran of the word heard for sure.
-    #[cfg(test)]
     pub fn index(&self) -> Option<u32> {
         self.heard.map(|w| w.word)
+    }
+
+    /// Whether word `i` (its index in the whole Quran) was heard for sure in one of the latest runs.
+    pub fn recognised(&self, i: u32) -> bool {
+        self.runs.iter().any(|r| (r.0..=r.1).contains(&i))
     }
 }
 

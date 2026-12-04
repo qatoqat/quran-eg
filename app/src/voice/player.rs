@@ -326,11 +326,15 @@ mod tests {
         (area, dock::place(words, 50.0, 2, None))
     }
 
-    /// Words into the passage at `at` (on a word's line).
+    /// Words into the passage at `at` (on a word's line; in the gap after a word, at its end).
     fn words_at(placed: &dock::Placed, at: Pos2) -> f32 {
-        let i = placed.slots.iter().position(|(_, r, ..)| r.y_range().contains(at.y) && at.x >= r.left() - 1.0 && at.x <= r.right() + 1.0).expect("on a word");
-        let r = placed.slots[i].1;
-        i as f32 + (r.right() - at.x) / r.width()
+        let line = |r: &Rect| r.y_range().contains(at.y);
+        if let Some(i) = placed.slots.iter().position(|(_, r, ..)| line(r) && at.x >= r.left() - 1.0 && at.x <= r.right() + 1.0) {
+            let r = placed.slots[i].1;
+            return i as f32 + (r.right() - at.x) / r.width();
+        }
+        let gap = placed.slots.iter().enumerate().filter(|(_, (_, r, ..))| line(r) && r.left() > at.x).min_by(|a, b| a.1.1.left().total_cmp(&b.1.1.left()));
+        gap.expect("on a word's line").0 as f32 + 0.999
     }
 
     /// A frame of the player: scene time, the dot (in words into the passage), faded, a slip reported, the page

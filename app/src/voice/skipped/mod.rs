@@ -56,12 +56,16 @@ const REST: u16 = 5;
 /// Seconds after a skip in which the listener's word on it (a slide on, or back) counts, and words on from where it was
 /// made that a slide back may come to.
 const OWN: (f64, u32) = (15.0, 30);
+/// Words gone over and not heard for sure kept marked.
+const UNHEARD: usize = 500;
 
-/// The marks' two kinds: words gone past unread, and the ayah's own words where the reading went into a look-alike.
+/// The marks' kinds: words gone past unread, the ayah's own words where the reading went into a look-alike, and words
+/// the pointer went over that the listener did not hear for sure (the marker's: `unheard`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Skipped,
     Similar,
+    Unheard,
 }
 
 /// A report as the marks go by it: its word (index in the whole Quran, and place), its position (the index plus the
@@ -97,6 +101,7 @@ pub struct Skipped {
     /// The words marked: place, and index in the whole Quran; those a slide into a look-alike left, and where it went.
     marks: BTreeMap<Loc, u32>,
     similar: BTreeMap<Loc, u32>,
+    unheard: BTreeMap<Loc, u32>,
     into: Option<Loc>,
     /// The first report on the furthest word reached, and whether the reading has stayed there since.
     furthest: Option<At>,
@@ -249,6 +254,7 @@ impl Skipped {
         match kind {
             Kind::Skipped => self.marks.clear(),
             Kind::Similar => self.similar.clear(),
+            Kind::Unheard => self.unheard.clear(),
         }
     }
 
@@ -256,10 +262,32 @@ impl Skipped {
     pub fn clear(&mut self) {
         self.marks.clear();
         self.similar.clear();
+        self.unheard.clear();
     }
 
     pub fn is_empty(&self) -> bool {
-        self.marks.is_empty() && self.similar.is_empty()
+        self.marks.is_empty() && self.similar.is_empty() && self.unheard.is_empty()
+    }
+
+    /// Whether the word is marked as gone past unread.
+    pub fn marked(&self, loc: Loc) -> bool {
+        self.marks.contains_key(&loc)
+    }
+
+    /// Word `i` at `loc` was gone over and not heard for sure (`true`), or has been heard since (`false`); the newest
+    /// `UNHEARD` are kept.
+    pub fn unheard(&mut self, loc: Loc, i: u32, on: bool) {
+        if !on {
+            self.unheard.remove(&loc);
+        } else if self.unheard.insert(loc, i).is_none() && self.unheard.len() > UNHEARD {
+            let oldest = self.unheard.iter().min_by_key(|m| m.1).map(|m| *m.0);
+            oldest.map(|o| self.unheard.remove(&o));
+        }
+    }
+
+    /// The words marked as gone over and not heard for sure, as (place, index in the whole Quran).
+    pub fn unheard_words(&self) -> impl Iterator<Item = (Loc, u32)> + '_ {
+        self.unheard.iter().map(|(l, i)| (*l, *i))
     }
 
     /// The first run of marks, and how many more there are.
@@ -294,6 +322,7 @@ impl Skipped {
         match kind {
             Kind::Skipped => &self.marks,
             Kind::Similar => &self.similar,
+            Kind::Unheard => &self.unheard,
         }
     }
 
