@@ -20,7 +20,8 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   line's).
 - **Surah banner** as in the printed mushaf: an ornamental frame one line tall, the
   calligraphic name in its cartouche, the place of revelation and the number of
-  verses in its roundels; then the Bismillah line.
+  verses in its roundels; then the Bismillah line. Each part is drawn at the size it
+  is shown, pixel for pixel, so the banner is as sharp as the words at any zoom.
 - **Word by word**: the English meaning and/or the transliteration under each word,
   or in a tooltip on hover.
 - **Verse translations** under each page (optional), with footnotes and a copy
