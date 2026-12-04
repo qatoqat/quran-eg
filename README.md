@@ -15,12 +15,18 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   range, juz and page views all show real mushaf pages, every word on its printed
   line, drawn with the King Fahd (KFGQPC) QCF per-page fonts — tajweed colours
   (QCF V4) by default, or plain (QCF V2). A full line is justified edge to edge; a
-  line is never wrapped or cut. If lines don't fit the window, everything is scaled
+  line that a juz or verse range starts or ends inside (juz 4, 7 and 11 start in the
+  middle of a line) shows its words with normal spacing on the side where they are
+  printed, as the mushaf's word counts per line tell. A line printed short (the end of
+  a surah, pages 1 and 2) is centred: those the printed mushaf centres are listed, and
+  any line whose words take under 80% of its page's usual line is centred too. A line
+  is never wrapped or cut. If lines don't fit the window, everything is scaled
   down together, and all pages share one scale and one line width (the widest
   line's).
 - **Surah banner** as in the printed mushaf: an ornamental frame one line tall, the
   calligraphic name in its cartouche, the place of revelation and the number of
-  verses in its roundels; then the Bismillah line.
+  verses in its roundels; then the Bismillah line. Each part is drawn at the size it
+  is shown, pixel for pixel, so the banner is as sharp as the words at any zoom.
 - **Word by word**: the English meaning and/or the transliteration under each word,
   or in a tooltip on hover.
 - **Verse translations** under each page (optional), with footnotes and a copy

@@ -155,7 +155,7 @@ fn check_page(page: u16, verses: &[Verse], font: &Arc<dyn PageGlyphs>, shared: &
         .collect();
     problems.extend(integrity::check_all(&mine, "text", &on_page, reference::verses_in).iter().map(ToString::to_string));
     problems.extend(integrity::line_issues(&mine, Some(page)).iter().map(ToString::to_string));
-    let layout = build_layout(&mine, Trim { page: Some(page), ..Trim::default() });
+    let layout = build_layout(&mine, Trim { page: Some(page) });
     let [block] = layout.pages.as_slice() else {
         problems.push(format!("laid out as {} pages instead of one", layout.pages.len()));
         return PageResult { problems, lines: 0, words: 0, fit: 1.0, line_width: 0.0 };

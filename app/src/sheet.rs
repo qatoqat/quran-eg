@@ -31,6 +31,9 @@ pub struct Text {
     /// Font size relative to the glyph em.
     pub em: f32,
     pub font: TextFont,
+    /// A box (width, height in glyph em) the ink is drawn to fit, at whatever
+    /// size that takes: so it is shown pixel for pixel, never scaled.
+    pub fit: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +52,7 @@ pub enum TextFont {
 
 impl Text {
     pub fn plain(text: impl Into<String>, em: f32) -> Self {
-        Self { text: text.into(), em, font: TextFont::Fallback }
+        Self { text: text.into(), em, font: TextFont::Fallback, fit: None }
     }
 }
 
@@ -158,14 +161,19 @@ fn draw(job: &Job, request: &Request) -> (Option<Pending>, bool) {
     });
     let text = || {
         let text = request.text.as_ref()?;
-        let px = job.px_per_em * text.em;
-        let mask = match text.font {
+        let render = |px: f32| match text.font {
             TextFont::Fallback => job.fallback.as_ref()?.render(&text.text, px),
             TextFont::Number => job.fallback.as_ref()?.render_number(&text.text, px),
             TextFont::Signs => job.fallback.as_ref()?.render_signs(&text.text, px),
             TextFont::Frame => job.ornaments.as_ref()?.frame.render_ligatures(&text.text, px),
             TextFont::Names => job.ornaments.as_ref()?.names.render_ligatures(&text.text, px),
-        }?;
+        };
+        let px = job.px_per_em * text.em;
+        let mut mask = render(px)?;
+        if let Some([w, h]) = text.fit.filter(|_| mask.width > 0 && mask.height > 0) {
+            let scale = (w * job.px_per_em / mask.width as f32).min(h * job.px_per_em / mask.height as f32);
+            mask = render(px * scale)?;
+        }
         let rgba = mask.alpha.iter().flat_map(|a| [*a; 4]).collect();
         let bitmap = Bitmap { width: mask.width, height: mask.height, rgba, left: mask.left, top: mask.top, advance: mask.advance };
         Some(Pending { key: request.key, kind: Kind::Mask, glyph: false, bitmaps: vec![bitmap] })

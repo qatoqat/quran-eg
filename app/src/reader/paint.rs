@@ -9,25 +9,12 @@ use quran_core::mushaf_layout::{Item, PageBlock};
 use quran_core::parse::revelation_label;
 use quran_core::settings::MUSHAF_LINE;
 
-use super::blocks::{BANNER_SIDE_EM, Block, LoadedSheet, banner};
+use super::blocks::{Block, LoadedSheet, banner};
 use super::hifz::{self, Shade};
 use super::place::{self, Metrics, Mode, PILL_HEIGHT, Placed, Row, RowKind, Word, label_key, sign_key};
 use crate::pointer::Lens;
 use crate::sheet::{Kind, Sprite};
 use crate::theme::Colors;
-
-/// Where things sit inside the banner's frame, as shares of the frame's ink box
-/// (measured for quran-dx from the QUL `header` glyph): the name cartouche in
-/// the middle and the two roundels beside it.
-mod art {
-    /// Usable inside of the cartouche: `(x0, y0, x1, y1)`.
-    pub const CARTOUCHE: (f32, f32, f32, f32) = (0.285, 0.17, 0.715, 0.83);
-    /// Roundel centres (left, right) and their common centre line.
-    pub const ROUNDEL_X: (f32, f32) = (0.206, 0.793);
-    pub const ROUNDEL_Y: f32 = 0.496;
-    /// Inner radius of a roundel, as a share of the frame's height.
-    pub const ROUNDEL_R: f32 = 0.283;
-}
 
 /// Size of a sprite's (single) image, in em.
 fn ink(sprite: &Sprite) -> Option<egui::Vec2> {
@@ -453,32 +440,30 @@ impl Canvas<'_> {
         let Some(mesh) = mesh else { return self.banner_words(row, chapter) };
 
         if let (Some(frame), Some(name)) = (sprite(0, banner::FRAME), label(banner::ORNAMENT_NAME))
-            && let (Some(frame_ink), Some(name_ink)) = (ink(frame), ink(name))
+            && let Some(frame_ink) = ink(frame)
         {
-            // The frame: one line tall, or as wide as the line if that is less.
-            let scale = (row.height() / frame_ink.y).min(row.width() / frame_ink.x);
-            let frame_rect = Rect::from_center_size(row.center(), frame_ink * scale);
+            // Everything was drawn at the size it is shown (the frame one line tall, the name to fit its
+            // cartouche) and is put down pixel for pixel; scaled only while the sheet is of another zoom, or
+            // if the frame is wider than the line.
+            let exact = sheet.map(|s| s.spec.px_per_em / self.pixels_per_point).filter(|p| (p / m.em - 1.0).abs() < 0.02);
+            // (The name and labels shrink with the frame when it must narrow to the line.)
+            let px = exact.unwrap_or(m.em).min(row.width() / frame_ink.x);
+            let frame_rect = Rect::from_center_size(row.center(), frame_ink * px);
             self.stretch(mesh, frame, frame_rect, c.ornament);
-            // The name, fitted into the cartouche.
-            let (x0, y0, x1, y1) = art::CARTOUCHE;
-            let room = vec2((x1 - x0) * frame_rect.width(), (y1 - y0) * frame_rect.height());
-            let fit = (room.x / name_ink.x).min(room.y / name_ink.y);
-            let centre = frame_rect.min + vec2((x0 + x1) / 2.0 * frame_rect.width(), (y0 + y1) / 2.0 * frame_rect.height());
-            self.stretch(mesh, name, Rect::from_center_size(centre, name_ink * fit), c.fg);
-            // The roundels: the place on the right; "آياتها" over the count on the left.
-            let radius = art::ROUNDEL_R * frame_rect.height();
-            let middle = frame_rect.top() + art::ROUNDEL_Y * frame_rect.height();
-            let x = |share: f32| frame_rect.left() + share * frame_rect.width();
-            let mut put = |part: usize, centre: Pos2, size: f32| {
-                if let Some((sprite, ink)) = label(part).and_then(|s| Some((s, ink(s)?))) {
-                    // (`ink` is in em of the page; the label was drawn at BANNER_SIDE_EM of it.)
-                    let scale = size / BANNER_SIDE_EM;
-                    self.stretch(mesh, sprite, Rect::from_center_size(centre, ink * scale), c.fg);
+            let at = |x: f32, y: f32| frame_rect.min + vec2(x * frame_rect.width(), y * frame_rect.height());
+            let (x0, y0, x1, y1) = banner::CARTOUCHE;
+            let mut put = |sprite: Option<&Sprite>, centre: Pos2, ink_color: Color32| {
+                if let Some((sprite, ink)) = sprite.and_then(|s| Some((s, ink(s)?))) {
+                    self.stretch(mesh, sprite, Rect::from_center_size(centre, ink * px), ink_color);
                 }
             };
-            put(banner::PLACE, pos2(x(art::ROUNDEL_X.1), middle), radius * 0.66);
-            put(banner::VERSES, pos2(x(art::ROUNDEL_X.0), middle - radius * 0.38), radius * 0.44);
-            put(banner::COUNT, pos2(x(art::ROUNDEL_X.0), middle + radius * 0.34), radius * 0.66);
+            put(Some(name), at((x0 + x1) / 2.0, (y0 + y1) / 2.0), c.fg);
+            // The roundels: the place on the right; "آياتها" over the count on the left.
+            let r = banner::ROUNDEL_R;
+            let (left, right) = banner::ROUNDEL_X;
+            put(label(banner::ROUNDEL_PLACE), at(right, banner::ROUNDEL_Y), c.fg);
+            put(label(banner::ROUNDEL_VERSES), at(left, banner::ROUNDEL_Y - r * 0.38), c.fg);
+            put(label(banner::ROUNDEL_COUNT), at(left, banner::ROUNDEL_Y + r * 0.34), c.fg);
             return;
         }
 

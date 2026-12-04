@@ -73,7 +73,7 @@ impl Text {
             .map(|(i, g)| {
                 let end = g.letters == 0;
                 let (em, font) = if end { (NUMBER_EM, TextFont::Number) } else { (UTHMANI_EM, TextFont::Fallback) };
-                Request { key: i as u64, glyph: Some((0, g.code.to_string())), text: Some(sheet::Text { text: g.text.into(), em, font }) }
+                Request { key: i as u64, glyph: Some((0, g.code.to_string())), text: Some(sheet::Text { text: g.text.into(), em, font, fit: None }) }
             })
             .collect();
         let job = sheet::Job { requests, fonts: vec![page], fallback, ornaments: None, px_per_em: spec.px_per_em, palette: spec.palette };

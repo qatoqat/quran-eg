@@ -140,15 +140,10 @@ impl View {
         }
     }
 
-    /// A range may start/end mid-line: those lines aren't stretched edge to edge.
+    /// A page view shows the words printed on its page, and no others.
     pub fn trim(&self) -> Trim {
         match *self {
-            View::Surah { chapter, span: Some(s) } => {
-                let count = reference::verses_in(chapter).unwrap_or(u16::MAX);
-                Trim { start: s.from > 1, end: s.to < count, page: None }
-            }
-            // A page view shows the words printed on its page, and no others.
-            View::Page(page) => Trim { page: Some(page), ..Trim::default() },
+            View::Page(page) => Trim { page: Some(page) },
             _ => Trim::default(),
         }
     }
@@ -538,8 +533,8 @@ mod tests {
         assert_eq!(View::surah(1).expected(&[]), [(1, VerseSpan { from: 1, to: 7 })]);
         let range = View::Surah { chapter: 2, span: span(140, 150) };
         assert_eq!(range.expected(&[]), [(2, VerseSpan { from: 140, to: 150 })]);
-        assert_eq!(range.trim(), Trim { start: true, end: true, page: None });
-        assert_eq!(View::Page(589).trim(), Trim { page: Some(589), ..Trim::default() });
+        assert_eq!(range.trim(), Trim::default());
+        assert_eq!(View::Page(589).trim(), Trim { page: Some(589) });
         assert_eq!(View::Surah { chapter: 1, span: span(1, 7) }.trim(), Trim::default());
         assert_eq!(View::surah(2).trim(), Trim::default());
         // Page 1 is Al-Fatihah; page 589 begins with 83:34, which the API lists under 588.

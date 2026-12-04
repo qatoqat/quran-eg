@@ -14,6 +14,7 @@ use quran_core::glyph::{self, arabic_number};
 use quran_core::lists::find_chapter;
 use quran_core::mushaf_layout::{Item, PageBlock};
 use quran_core::parse::revelation_label;
+use quran_core::settings::MUSHAF_LINE;
 
 use super::place::{Placed, label_key, sign_key, word_key};
 use crate::arabic::{ArabicFont, BANNER_FRAME_TEXT, Ornaments, banner_name_text};
@@ -30,13 +31,11 @@ pub const UTHMANI_EM: f32 = 0.8;
 pub const NUMBER_EM: f32 = 0.5;
 pub const BANNER_NAME_EM: f32 = 0.6;
 pub const BANNER_SIDE_EM: f32 = 0.34;
-/// Sizes the ornamental banner's frame and name are drawn at (they are then
-/// fitted: the frame to one line's height, the name into its cartouche).
-const BANNER_FRAME_EM: f32 = 1.5;
-const BANNER_ORNAMENT_NAME_EM: f32 = 1.3;
 
 /// Labels of a surah banner, as parts of its sprite key.
 pub mod banner {
+    use super::MUSHAF_LINE;
+
     pub const NAME: usize = 0;
     pub const PLACE: usize = 1;
     /// "آياتها" and the number of verses.
@@ -45,6 +44,28 @@ pub mod banner {
     /// The ornamental frame (one for the sheet) and calligraphic name.
     pub const FRAME: usize = 4;
     pub const ORNAMENT_NAME: usize = 5;
+    /// The place, "آياتها" and the count as the frame's roundels hold them.
+    pub const ROUNDEL_PLACE: usize = 6;
+    pub const ROUNDEL_VERSES: usize = 7;
+    pub const ROUNDEL_COUNT: usize = 8;
+
+    /// Where things sit inside the frame, as shares of its ink box (measured for
+    /// quran-dx from the QUL `header` glyph): the name cartouche in the middle
+    /// and the two roundels beside it. The frame is one line tall, `ASPECT` times as wide.
+    pub const ASPECT: f32 = 8.05;
+    /// Usable inside of the cartouche: `(x0, y0, x1, y1)`.
+    pub const CARTOUCHE: (f32, f32, f32, f32) = (0.285, 0.17, 0.715, 0.83);
+    /// Roundel centres (left, right) and their common centre line.
+    pub const ROUNDEL_X: (f32, f32) = (0.206, 0.793);
+    pub const ROUNDEL_Y: f32 = 0.496;
+    /// Inner radius of a roundel, as a share of the frame's height.
+    pub const ROUNDEL_R: f32 = 0.283;
+    /// Size (em) of a roundel's text, its share of the roundel's radius.
+    pub const fn roundel_em(share: f32) -> f32 {
+        ROUNDEL_R * MUSHAF_LINE * share
+    }
+    pub const PLACE_SHARE: f32 = 0.66;
+    pub const VERSES_SHARE: f32 = 0.44;
 }
 
 /// A page of the view: its number and which block of that page it is.
@@ -207,7 +228,9 @@ fn place_arabic(place: &str) -> Option<&'static str> {
 pub fn requests(page: &PageBlock, chapters: &[Chapter], bismillah: Option<&Verse>) -> Vec<Request> {
     let mut out = Vec::new();
     let label = |key, text: String, em| Request { key, glyph: None, text: Some(Text::plain(text, em)) };
-    let ornament = |key, text: String, em, font| Request { key, glyph: None, text: Some(Text { text, em, font }) };
+    let ornament = |key, text: String, em, font| Request { key, glyph: None, text: Some(Text { text, em, font, fit: None }) };
+    // Drawn to fit their place in the frame, and shown at that size: not scaled, not blurred.
+    let fitted = |key, text: String, font, fit| Request { key, glyph: None, text: Some(Text { text, em: 1.0, font, fit: Some(fit) }) };
     for item in &page.items {
         match item {
             Item::Line { cells, .. } | Item::Flow { cells, .. } => {
@@ -223,12 +246,12 @@ pub fn requests(page: &PageBlock, chapters: &[Chapter], bismillah: Option<&Verse
                     out.push(Request {
                         key: word_key(&c.location),
                         glyph: c.glyph.clone().filter(|_| c.page.is_some() && c.page == page.page).map(|g| (0, g)),
-                        text: text.clone().map(|text| Text { text, em, font }),
+                        text: text.clone().map(|text| Text { text, em, font, fit: None }),
                     });
                     // The word's signs alone, where its text has them: drawn while memorizing hides the word, if the
                     // page font does not draw them apart from its letters.
                     if let Some(text) = text.filter(|_| c.marks.any() && !c.is_end) {
-                        out.push(Request { key: sign_key(&c.location), glyph: None, text: Some(Text { text, em, font: TextFont::Signs }) });
+                        out.push(Request { key: sign_key(&c.location), glyph: None, text: Some(Text { text, em, font: TextFont::Signs, fit: None }) });
                     }
                 }
             }
@@ -236,17 +259,23 @@ pub fn requests(page: &PageBlock, chapters: &[Chapter], bismillah: Option<&Verse
                 // The printed-mushaf banner: a frame and the calligraphic name (drawn
                 // only when the ornament fonts are there)...
                 let key = |part| label_key("h", *chapter, part);
-                out.push(ornament(label_key("h", 0, banner::FRAME), BANNER_FRAME_TEXT.into(), BANNER_FRAME_EM, TextFont::Frame));
-                out.push(ornament(key(banner::ORNAMENT_NAME), banner_name_text(*chapter), BANNER_ORNAMENT_NAME_EM, TextFont::Names));
-                // ...and its labels, which also make the plain banner.
+                let (x0, y0, x1, y1) = banner::CARTOUCHE;
+                let cartouche = [(x1 - x0) * banner::ASPECT * MUSHAF_LINE, (y1 - y0) * MUSHAF_LINE];
+                out.push(fitted(label_key("h", 0, banner::FRAME), BANNER_FRAME_TEXT.into(), TextFont::Frame, [f32::MAX, MUSHAF_LINE]));
+                out.push(fitted(key(banner::ORNAMENT_NAME), banner_name_text(*chapter), TextFont::Names, cartouche));
+                // ...and its labels, for the roundels and for the plain banner.
                 let Some(info) = find_chapter(chapters, *chapter) else { continue };
                 out.push(label(key(banner::NAME), format!("سورة {}", info.name_arabic), BANNER_NAME_EM));
+                let (big, small) = (banner::roundel_em(banner::PLACE_SHARE), banner::roundel_em(banner::VERSES_SHARE));
                 if let Some(place) = place_arabic(&info.revelation_place) {
                     out.push(label(key(banner::PLACE), place.to_string(), BANNER_SIDE_EM));
+                    out.push(label(key(banner::ROUNDEL_PLACE), place.to_string(), big));
                 }
                 out.push(label(key(banner::VERSES), "آياتها".into(), BANNER_SIDE_EM));
+                out.push(label(key(banner::ROUNDEL_VERSES), "آياتها".into(), small));
                 let count = arabic_number(info.verses_count);
-                out.push(ornament(key(banner::COUNT), count, BANNER_SIDE_EM, TextFont::Number));
+                out.push(ornament(key(banner::COUNT), count.clone(), BANNER_SIDE_EM, TextFont::Number));
+                out.push(ornament(key(banner::ROUNDEL_COUNT), count, big, TextFont::Number));
             }
             Item::Bismillah { chapter } => {
                 // Verse 1:1's four words in the page-1 font, all or none...
@@ -398,8 +427,8 @@ mod tests {
         assert_eq!(cell_count(page), 8);
 
         let all = requests(page, &[chapter(112)], None);
-        // The banner's frame and name ornaments and its four labels; the Bismillah's text; eight cells.
-        assert_eq!(all.len(), 15);
+        // The banner's frame and name ornaments, its four labels and the roundels' three; the Bismillah's text; eight cells.
+        assert_eq!(all.len(), 18);
         let words: Vec<&Request> = all.iter().filter(|r| r.glyph.is_some()).collect();
         assert_eq!(words.len(), 8);
         assert!(words.iter().all(|r| r.glyph.as_ref().unwrap().0 == 0 && r.text.is_some()));
@@ -413,8 +442,11 @@ mod tests {
                 ("surah112 surah-icon", TextFont::Names),
                 ("سورة البقرة", TextFont::Fallback),
                 ("مدنية", TextFont::Fallback),
+                ("مدنية", TextFont::Fallback),
+                ("آياتها", TextFont::Fallback),
                 ("آياتها", TextFont::Fallback),
                 // The count is a plain number, not the text face's ayah medallion.
+                ("٢٨٦", TextFont::Number),
                 ("٢٨٦", TextFont::Number),
                 (BISMILLAH, TextFont::Fallback),
             ]
@@ -424,6 +456,10 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), all.len());
+        // The frame and the name are drawn to fit their places: one line tall, the cartouche.
+        let fit = |i: usize| all.iter().filter(|r| r.glyph.is_none()).nth(i).and_then(|r| r.text.as_ref()?.fit);
+        assert_eq!(fit(0).map(|f| f[1]), Some(quran_core::settings::MUSHAF_LINE));
+        assert!(fit(1).is_some() && fit(2).is_none());
 
         // Without the chapter list the banner has no labels yet; the stamp changes when it arrives.
         assert_eq!(requests(page, &[], None).len(), 11);
