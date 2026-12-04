@@ -46,8 +46,10 @@ fn the_next_words_first_letter_heard_sure_moves_on() {
     let mut s = breathed();
     s.present(true);
     s.say(12, 0, "Locked");
-    s.until(s.t + 0.5);
+    let xs: Vec<f32> = (0..30).map(|_| (s.until(s.t + FRAME), x(&s)).1).collect();
     assert!(x(&s) < 128.0, "{}", x(&s));
+    // On from the gap, never back to the word's end first.
+    assert!(xs.windows(2).all(|w| w[1] <= w[0] + 0.01) && xs[0] <= 135.5, "{xs:?}");
 }
 
 #[test]
