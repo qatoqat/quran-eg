@@ -420,9 +420,9 @@ impl Canvas<'_> {
             // cartouche) and is put down pixel for pixel; scaled only while the sheet is of another zoom, or
             // if the frame is wider than the line.
             let exact = sheet.map(|s| s.spec.px_per_em / self.pixels_per_point).filter(|p| (p / m.em - 1.0).abs() < 0.02);
-            let px = exact.unwrap_or(m.em);
-            let size = frame_ink * px;
-            let frame_rect = Rect::from_center_size(row.center(), size * (row.width() / size.x).min(1.0));
+            // (The name and labels shrink with the frame when it must narrow to the line.)
+            let px = exact.unwrap_or(m.em).min(row.width() / frame_ink.x);
+            let frame_rect = Rect::from_center_size(row.center(), frame_ink * px);
             self.stretch(mesh, frame, frame_rect, c.ornament);
             let at = |x: f32, y: f32| frame_rect.min + vec2(x * frame_rect.width(), y * frame_rect.height());
             let (x0, y0, x1, y1) = banner::CARTOUCHE;
