@@ -351,16 +351,20 @@ impl Drawing {
         let sheet = self.sheet.take()?;
         // The lens's copy, if the pointer glows and the page has colours of its own.
         let colourful = sheet.sprites.values().any(|s| s.kind == sheet::Kind::Color);
+        let image = crate::sheet::image(sheet.width, sheet.height, sheet.rgba);
         let vivid = (self.spec.glow > 0 && colourful).then(|| {
             let boost = crate::pointer::boost(self.spec.glow);
-            let pixels: Vec<u8> = sheet.rgba.as_chunks::<4>().0.iter().flat_map(|px| crate::pointer::boosted(*px, boost)).collect();
-            ColorImage::from_rgba_premultiplied([sheet.width, sheet.height], &pixels)
+            let pixels = image.pixels.iter().map(|c| {
+                let [r, g, b, a] = crate::pointer::boosted(c.to_array(), boost);
+                egui::Color32::from_rgba_premultiplied(r, g, b, a)
+            });
+            ColorImage::new(image.size, pixels.collect())
         });
         Some(Some(SheetResult {
             key: self.key,
             spec: self.spec.clone(),
             vivid,
-            image: ColorImage::from_rgba_premultiplied([sheet.width, sheet.height], &sheet.rgba),
+            image,
             sprites: sheet.sprites,
             metrics: sheet.metrics,
             failed_glyphs: sheet.failed_glyphs,

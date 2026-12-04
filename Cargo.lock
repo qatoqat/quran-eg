@@ -2342,6 +2342,7 @@ dependencies = [
 name = "quran-eg"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "cpal",
  "dirs",
  "eframe",

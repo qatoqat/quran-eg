@@ -1,12 +1,13 @@
-//! The voice pointer's toast, in the header's look (its colours, border and type): where it is about to take the
-//! reader (a far place, counted down, with Go now and Stay), a warning for a place that sounds like the ayah being read
-//! (it waits for Go there or Stay), the reading gone into a similar ayah (Go back to where the ayah being read goes on,
-//! Go there after all, or Dismiss the marks), the words the reading went past unread (Go back to them, or Dismiss the
-//! marks), or a note that the microphone hears the voice only faintly (Dismiss). One line with
-//! its buttons at the end, in a capsule like the header's Surah | Juz | Page: the one that stands for doing nothing is
-//! filled. It sits a little below the line being read, where the eyes are (three quarters of the way down while that
-//! line is not known), and stays put: it never slides with the page, and moves only when the line being read comes
-//! onto it or goes far from it (the next line, a page turned).
+//! The voice pointer's toast, in the header's look (its colours, border and type): where it is about to take the reader
+//! (a far place, counted down, with Go now and Stay), a warning for a place that sounds like the ayah being read (it
+//! waits for Go there or Stay), the reading gone into a similar ayah (Go back to where the ayah being read goes on, Go
+//! there after all, or Dismiss the marks), the words the reading went past unread (Go back to them, or Dismiss the
+//! marks), the place last read, after a look elsewhere in a silence (Go back, or Dismiss), or a note that the
+//! microphone hears the voice only faintly (Dismiss). One line with its buttons at the end, in a capsule like the
+//! header's Surah | Juz | Page: the one that stands for doing nothing is filled. It sits a little below the line being
+//! read, where the eyes are (three quarters of the way down while that line is not known), and stays put: it never
+//! slides with the page, and moves only when the line being read comes onto it or goes far from it (the next line, a
+//! page turned).
 
 use std::sync::Arc;
 
@@ -32,6 +33,8 @@ pub enum Note {
     Similar(Slide),
     /// Words the reading went past unread (the first run of them).
     Skipped(Summary),
+    /// The place last read, out of the view the reader moved to in a silence.
+    Back(Loc),
     /// The voice stands only a little over the room's sound.
     Weak,
 }
@@ -45,17 +48,18 @@ impl Note {
     fn about(&self) -> (Option<Loc>, bool) {
         match *self {
             // (A slide's toast stays put while the marks are read away.)
-            Note::Moving(to, _) | Note::Alike(to) | Note::Similar(Slide { into: to, .. }) => (Some(to), false),
+            Note::Moving(to, _) | Note::Alike(to) | Note::Similar(Slide { into: to, .. }) | Note::Back(to) => (Some(to), false),
             Note::Skipped(s) => (Some(s.from), false),
             Note::Weak => (None, true),
         }
     }
 
-    /// The one toast shown: a far place's countdown, a slide into a look-alike, a far place that sounds alike, the words
-    /// gone past unread, the faint microphone, the first of them there is.
-    pub fn first(offer: Option<Offer>, slide: Option<Slide>, skipped: Option<Summary>, weak: bool) -> Option<Note> {
+    /// The one toast shown, the first there is of: a far place's countdown, a slide into a look-alike, a far place that
+    /// sounds alike, the place last read, the words gone past unread, the faint microphone.
+    pub fn first(offer: Option<Offer>, slide: Option<Slide>, back: Option<Loc>, skipped: Option<Summary>, weak: bool) -> Option<Note> {
         let moving = offer.filter(|o| o.left.is_some()).map(Note::of);
-        moving.or(slide.map(Note::Similar)).or(offer.map(Note::of)).or(skipped.map(Note::Skipped)).or(weak.then_some(Note::Weak))
+        let alike = moving.or(slide.map(Note::Similar)).or(offer.map(Note::of));
+        alike.or(back.map(Note::Back)).or(skipped.map(Note::Skipped)).or(weak.then_some(Note::Weak))
     }
 }
 
@@ -64,7 +68,7 @@ impl Note {
 pub enum Click {
     Go,
     Stay,
-    /// To the words gone past unread.
+    /// To the words gone past unread, or the place last read.
     Back,
     Dismiss,
 }
@@ -108,6 +112,7 @@ pub fn text(note: &Note, chapters: &[Chapter]) -> (String, &'static [(&'static s
             (format!("Went into a similar ayah ({}:{})", s.into.0, s.into.1), buttons, None)
         }
         Note::Skipped(ref s) => (skipped(chapters, s), &[("Go back", Click::Back), ("Dismiss", Click::Dismiss)], None),
+        Note::Back(to) => (format!("Last read: {}", place(chapters, to)), &[("Go back", Click::Back), ("Dismiss", Click::Dismiss)], None),
         Note::Weak => ("Mic is faint: hold it closer".into(), &[("Dismiss", Click::Dismiss)], None),
     }
 }
@@ -213,8 +218,6 @@ fn moves(y: f32, height: f32, fresh: f32, (l, h): (f32, f32)) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use egui::pos2;
-
     use super::*;
 
     #[test]
@@ -242,9 +245,19 @@ mod tests {
         // The far place's toast and the look-alike's come first, the faint microphone's after.
         let offer = Offer { to: (2, 95, 1), left: Some(3.0) };
         let summary = Summary { from: (68, 45, 1), to: (68, 45, 5), words: 5, others: 0 };
-        assert_eq!(Note::first(Some(offer), None, Some(summary), true), Some(Note::of(offer)));
-        assert_eq!(Note::first(None, None, Some(summary), true), Some(Note::Skipped(summary)));
-        assert_eq!((Note::first(None, None, None, true), Note::first(None, None, None, false)), (Some(Note::Weak), None));
+        assert_eq!(Note::first(Some(offer), None, None, Some(summary), true), Some(Note::of(offer)));
+        assert_eq!(Note::first(None, None, None, Some(summary), true), Some(Note::Skipped(summary)));
+        assert_eq!((Note::first(None, None, None, None, true), Note::first(None, None, None, None, false)), (Some(Note::Weak), None));
+    }
+
+    #[test]
+    fn the_toast_offers_the_place_last_read_after_a_far_place_and_before_the_words_skipped() {
+        let (line, buttons, on) = text(&Note::Back((2, 255, 3)), &[]);
+        assert_eq!((line.as_str(), buttons, on), ("Last read: 2:255", &[("Go back", Click::Back), ("Dismiss", Click::Dismiss)][..], None));
+        let (back, skipped) = (Some((2, 255, 3)), Some(Summary { from: (68, 45, 1), to: (68, 45, 5), words: 5, others: 0 }));
+        let offer = Offer { to: (3, 1, 1), left: None };
+        assert_eq!(Note::first(None, None, back, skipped, true), Some(Note::Back((2, 255, 3))));
+        assert_eq!(Note::first(Some(offer), None, back, skipped, true), Some(Note::of(offer)));
     }
 
     #[test]
@@ -257,9 +270,9 @@ mod tests {
         // somewhere) before it.
         let (alike, moving) = (Offer { to: (2, 84, 5), left: None }, Offer { to: (3, 1, 1), left: Some(4.0) });
         let summary = Summary { from: (68, 45, 1), to: (68, 45, 5), words: 5, others: 0 };
-        assert_eq!(Note::first(Some(alike), Some(slide), Some(summary), true), Some(Note::Similar(slide)));
-        assert_eq!(Note::first(Some(moving), Some(slide), None, false), Some(Note::of(moving)));
-        assert_eq!(Note::first(None, Some(slide), Some(summary), false), Some(Note::Similar(slide)));
+        assert_eq!(Note::first(Some(alike), Some(slide), None, Some(summary), true), Some(Note::Similar(slide)));
+        assert_eq!(Note::first(Some(moving), Some(slide), None, None, false), Some(Note::of(moving)));
+        assert_eq!(Note::first(None, Some(slide), None, Some(summary), false), Some(Note::Similar(slide)));
     }
 
     #[test]

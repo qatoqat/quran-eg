@@ -319,6 +319,7 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             listening: None,
             hifz: self.settings.hifz,
+            light: self.settings.hifz_light,
             #[cfg(not(target_arch = "wasm32"))]
             replay: self.replay.as_ref().map(|r| r.button(now)),
             #[cfg(not(target_arch = "wasm32"))]
@@ -556,6 +557,14 @@ impl App {
             self.turn.cancel();
         }
         let asked = self.follow_voice(ctx, ground, now, go).filter(|_| !go);
+        // Memorizing's flashlight lights the words the pointer has been heard on (with it off, nothing to do).
+        if self.settings.hifz && self.settings.hifz_light || self.reader.as_ref().is_some_and(|r| r.voice_lit()) {
+            let on = self.settings.hifz && self.settings.hifz_light && self.results.is_none();
+            let lit = self.voice.as_ref().filter(|_| on).and_then(|v| v.lit());
+            if self.reader.as_mut().is_some_and(|r| r.voice_light(lit)) {
+                ctx.request_repaint();
+            }
+        }
         if self.voice.is_none() && !self.turn.going() {
             self.turn.cancel();
         }
@@ -721,6 +730,10 @@ impl App {
                 self.settings.hifz = !self.settings.hifz;
                 self.settings_changed(&ctx);
             }
+            Some(HeaderAction::ToggleLight) => {
+                self.settings.hifz_light = !self.settings.hifz_light;
+                self.settings_changed(&ctx);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Some(HeaderAction::ToggleRecord) => self.toggle_recording(&ctx, now),
             #[cfg(not(target_arch = "wasm32"))]
@@ -836,6 +849,8 @@ impl eframe::App for App {
         frames.time(&ui.ctx().clone(), || self.frame(ui));
         self.frames = frames;
         crate::stats::milestone("first-frame");
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::dev::tick(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

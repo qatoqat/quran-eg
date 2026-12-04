@@ -9,15 +9,20 @@
 //! levels the listener sends when the settings ask). `preview` shows in
 //! the settings `script`, a recitation of a few lines with a listener of its own, which `player` plays
 //! through the same marker (`dock` draws the rest), so their changes can be seen at work.
-//! `installed` tells there which listener is installed and which models it can run. Tuned movement: `hold` keeps a jump
+//! `installed` tells there which listener is installed and which models it can run; `ear` tells memorizing's flashlight
+//! the last word heard for sure. Tuned movement: `hold` keeps a jump
 //! ahead back until the reading goes on there; `keep` keeps the line being read in view; `skipped` marks the words the
 //! reading went past unread until they are read (those the ayah being read goes on with, when the reading went into a
 //! look-alike of it); `toast` says where the reader is about to be taken, that they went into a similar ayah, which
-//! words they skipped, and, with `weak`, when the microphone hears them too faintly. `replay` plays the newest
-//! recording through `sound` while a listener of its own hears it, so the pointer follows it as it does the reader.
+//! words they skipped, and, with `weak`, when the microphone hears them too faintly; `free` leaves a view the reader
+//! moved to in a silence as it is until they read on, and has the toast offer to go back to the place last read.
+//! `replay` plays the newest recording through `sound` while a listener of its own hears it, so the pointer follows it
+//! as it does the reader.
 
 mod dock;
+mod ear;
 mod follow;
+mod free;
 mod glide;
 mod hold;
 mod installed;
@@ -43,6 +48,7 @@ use quran_core::api::Chapter;
 use quran_core::settings::Voice as Settings;
 use quran_core::view::WordRef;
 
+use self::free::Free;
 use self::link::{Event, Heard, Link, Want};
 use self::skipped::Kind;
 use self::marker::{Marker, Stage, Wake, frame_dt};
@@ -109,6 +115,9 @@ pub struct Voice {
     /// and stays where it appeared.
     line: Option<(f32, f32)>,
     toast: toast::Pin,
+    /// A view the reader moved to in a silence, theirs until they read on; and they just read on (followed again).
+    free: Free,
+    read_on: bool,
     /// The model it was started with (a [`Settings::model`]).
     model: String,
     /// It follows a replay of a recording, not the microphone.
@@ -146,9 +155,10 @@ fn wants(settings: &Settings) -> Want {
     Want { plans: m.follow_tajweed, voice: m.follow_tajweed || m.hold_when_quiet || m.quiet_dim < 100 }
 }
 
-/// What is asked of the listener: what the settings want, and the voice level always (the weak microphone's toast).
-fn asked(settings: &Settings) -> Want {
-    Want { voice: true, ..wants(settings) }
+/// What is asked of the listener: what the settings want, the voice level always (the weak microphone's toast) and plans
+/// always (the flashlight's word heard for sure reads their evidence; the pointer plays them only with tajweed timing).
+fn asked(_settings: &Settings) -> Want {
+    Want { voice: true, plans: true }
 }
 
 /// `s:a:w`.
@@ -192,6 +202,8 @@ impl Voice {
             weak: Weak::default(),
             line: None,
             toast: toast::Pin::default(),
+            free: Free::default(),
+            read_on: false,
             model: model.to_owned(),
             replay,
         }
@@ -275,6 +287,12 @@ impl Voice {
         self.marker.seen().map(|(chapter, verse, word)| quran_core::view::WordRef { chapter, verse, word })
     }
 
+    /// The word memorizing's flashlight lights, how much, and how many words before it were recited in a row up to it
+    /// (the last word heard for sure, once the pointer is on it or past it), if it is on screen.
+    pub fn lit(&self) -> Option<(link::Loc, f32, u8)> {
+        self.marker.lit()
+    }
+
     /// The glow's lens at the dot, if it glows.
     pub fn lens(&self, settings: &Settings) -> Option<Lens> {
         self.marker.lens(settings)
@@ -298,7 +316,28 @@ impl Voice {
         self.closed |= closes(h.loc) && h.state == "Locked";
         self.offers.plans |= h.plan.is_some();
         self.offers.locked |= h.state == "Locked" && h.loc.0 > 0;
-        self.marker.heard(h, now, params);
+        for h in self.free.gate(h, now) {
+            self.marker.heard(h, now, params);
+            if let Some(h) = self.marker.last() {
+                self.read_on |= self.free.heard(h.word, h.loc, &h.state, now);
+            }
+        }
+    }
+
+    /// The toast's buttons for the place last read: back to it (followed again), or dismissed.
+    fn back_click(&mut self, click: Option<Click>, to: Loc) -> Option<WordRef> {
+        match click? {
+            Click::Back => {
+                self.free.back();
+                self.marker.follow();
+                Some(WordRef { chapter: to.0, verse: to.1, word: to.2 })
+            }
+            Click::Dismiss => {
+                self.free.dismiss();
+                None
+            }
+            Click::Go | Click::Stay => None,
+        }
     }
 
     /// Reads the listener's news and moves the microphone's meter. Call before the header, which shows
@@ -310,6 +349,7 @@ impl Voice {
             match event {
                 Event::Connected => {
                     self.status = Status::Listening;
+                    self.free.reset();
                     (self.meter, self.voice_range, self.want, self.offers) = (Meter::default(), None, None, Offers::default());
                 }
                 Event::Heard(h) => self.heard(h, now, &params),
@@ -320,8 +360,10 @@ impl Voice {
                 Event::Voice { heard, range, loud } => {
                     self.offers.voice = true;
                     self.weak.voice(heard.present, range, now);
+                    self.free.voice(heard.present, now);
                     // (Silences tell a skip from reading on, whatever the pointer's settings.)
                     self.marker.skipped().voice(heard.quiet, now);
+                    self.marker.presence(heard.present, loud, now);
                     if wants(settings).voice {
                         self.marker.voice(heard, loud, now);
                     }
@@ -331,6 +373,7 @@ impl Voice {
                 Event::Failed(e) => {
                     // Listening stopped: the words skipped go with it.
                     self.marker.skipped().clear();
+                    self.free.reset();
                     self.status = Status::Failed(e);
                 }
             }
@@ -353,7 +396,7 @@ impl Voice {
 
     /// Moves and draws the pointer over `words` (the words on screen, in reading order) in `area`, shows its toast, and
     /// says how the reader should follow. `touched`: the reader moved the view themselves this frame (it is theirs
-    /// until the recitation is followed on it). Call after the reader has painted.
+    /// until the recitation is followed on it; in a silence, until they read on). Call after the reader has painted.
     #[allow(clippy::too_many_arguments)]
     pub fn frame(&mut self, ctx: &egui::Context, settings: &Settings, colors: &Colors, chapters: &[Chapter], words: &[Slot], area: Rect, touched: bool) -> Steer {
         let now = ctx.input(|i| i.time);
@@ -364,13 +407,32 @@ impl Voice {
         {
             self.link.send_visible(a.0, b.0, by_reader);
         }
+        let (listening, ok) = (self.status == Status::Listening, self.meter.trouble().is_none());
         if touched {
+            // With following off nothing is undone, so there is nothing to hold or offer back.
+            if listening && settings.auto_scroll {
+                self.free.touched(now, ok);
+            }
             self.marker.reader_moved(words);
             self.line = None;
         }
+        // Moved while the voice was absent a moment: the reader's once that is a silence.
+        if listening && let Some(after) = self.free.tick(now, ok) {
+            ctx.request_repaint_after_secs(after);
+        }
+        // Read on from a view the reader moved to: followed again as after any move of theirs (off screen, counted down
+        // to), the line read kept in view.
+        if std::mem::take(&mut self.read_on) {
+            self.marker.reader_moved(words);
+            self.marker.follow();
+        }
         let layer = |name| egui::LayerId::new(egui::Order::Middle, egui::Id::unique(name));
-        let stage = Stage { now, dt: frame_dt(ctx), area, layers: (layer("voice-range"), layer("voice-pointer")), scale: 1.0, scrolls: settings.auto_scroll };
-        let shown = self.marker.frame(ctx, &stage, settings, colors, words);
+        let scrolls = settings.auto_scroll && !self.free.holds();
+        let stage = Stage { now, dt: frame_dt(ctx), area, layers: (layer("voice-range"), layer("voice-pointer")), scale: 1.0, scrolls };
+        let mut shown = self.marker.frame(ctx, &stage, settings, colors, words);
+        if self.free.holds() {
+            (shown.offer, shown.steer.go_to, shown.steer.lead) = (None, None, None);
+        }
         ask_frame(ctx, shown.wake);
         if let Some(slip) = shown.slip {
             // Back from a far place: a slip, or the listener's mistake (where a mistake notifier would
@@ -386,43 +448,57 @@ impl Voice {
         let weak = self.status == Status::Listening && !self.replay && self.weak.tick(now);
         let skipped = self.marker.skipped().summary().filter(|_| settings.skipped.enabled);
         let slide = self.marker.skipped().slide().filter(|_| settings.similar.enabled);
-        let note = Note::first(shown.offer, slide, skipped, weak);
+        let (back, wake) = self.free.note(words, area, now);
+        if let Some(after) = wake {
+            ctx.request_repaint_after_secs(after);
+        }
+        let note = Note::first(shown.offer, slide, back, skipped, weak);
         let toast = note.as_ref().map(|note| Toast::new(ctx, note, chapters, colors, area.width() - 24.0, 1.0));
         let height = toast.as_ref().map_or(0.0, Toast::height);
-        if let (Some(y), Some(toast)) = (self.toast.top(note.as_ref(), area, self.line, height), toast) {
+        // (The place last read's toast sits three quarters down, wherever the reader looks.)
+        let line = self.line.filter(|_| back.is_none());
+        if let (Some(y), Some(toast)) = (self.toast.top(note.as_ref(), area, line, height), toast) {
             let marks = match note {
                 Some(Note::Skipped(_)) => Some(Kind::Skipped),
                 Some(Note::Similar(_)) => Some(Kind::Similar),
                 _ => None,
             };
-            match (toast.show(ctx, egui::Id::unique("voice-toast"), area, y, colors), marks) {
-                // Into the look-alike after all: no mistake, and the pointer follows the reader there.
-                (Some(Click::Go), Some(Kind::Similar)) => {
-                    let into = slide.map(|s| WordRef { chapter: s.into.0, verse: s.into.1, word: s.into.2 });
-                    steer.go_to = steer.go_to.or(self.marker.choose(true)).or(into);
-                    self.marker.skipped().dismiss(Kind::Similar);
-                }
-                (Some(Click::Go), _) => steer.go_to = steer.go_to.or(self.marker.choose(true)),
-                (Some(Click::Stay), _) => steer.go_to = steer.go_to.or(self.marker.choose(false)),
-                // To a little before the first words skipped (for a slide, the word where the ayah being read goes on, the
-                // look-alike no longer followed), as the pointer's moves go (a fade, a page turned).
-                (Some(Click::Back), kind) => {
-                    if kind == Some(Kind::Similar) {
-                        self.marker.choose(false);
-                    }
-                    steer.go_to = steer.go_to.or(kind.and_then(|kind| self.marker.skipped().back_to(kind)));
-                }
-                (Some(Click::Dismiss), Some(kind)) => {
-                    self.marker.skipped().dismiss(kind);
-                    if kind == Kind::Similar {
-                        self.marker.choose(false);
-                    }
+            let click = toast.show(ctx, egui::Id::unique("voice-toast"), area, y, colors);
+            if let Some(Note::Back(to)) = note {
+                steer.go_to = self.back_click(click, to).or(steer.go_to);
+                if click.is_some() {
                     ctx.request_repaint();
                 }
-                (Some(Click::Dismiss), None) => self.weak.dismiss(),
-                // The countdown moves on (the marks' toasts change only with news).
-                (None, None) => ctx.request_repaint_after_secs(0.25),
-                (None, Some(_)) => {}
+            } else {
+                match (click, marks) {
+                    // Into the look-alike after all: no mistake, and the pointer follows the reader there.
+                    (Some(Click::Go), Some(Kind::Similar)) => {
+                        let into = slide.map(|s| WordRef { chapter: s.into.0, verse: s.into.1, word: s.into.2 });
+                        steer.go_to = steer.go_to.or(self.marker.choose(true)).or(into);
+                        self.marker.skipped().dismiss(Kind::Similar);
+                    }
+                    (Some(Click::Go), _) => steer.go_to = steer.go_to.or(self.marker.choose(true)),
+                    (Some(Click::Stay), _) => steer.go_to = steer.go_to.or(self.marker.choose(false)),
+                    // To a little before the first words skipped (for a slide, the word where the ayah being read goes on, the
+                    // look-alike no longer followed), as the pointer's moves go (a fade, a page turned).
+                    (Some(Click::Back), kind) => {
+                        if kind == Some(Kind::Similar) {
+                            self.marker.choose(false);
+                        }
+                        steer.go_to = steer.go_to.or(kind.and_then(|kind| self.marker.skipped().back_to(kind)));
+                    }
+                    (Some(Click::Dismiss), Some(kind)) => {
+                        self.marker.skipped().dismiss(kind);
+                        if kind == Kind::Similar {
+                            self.marker.choose(false);
+                        }
+                        ctx.request_repaint();
+                    }
+                    (Some(Click::Dismiss), None) => self.weak.dismiss(),
+                    // The countdown moves on (the marks' toasts change only with news).
+                    (None, None) => ctx.request_repaint_after_secs(0.25),
+                    (None, Some(_)) => {}
+                }
             }
         }
         if let Some(to) = steer.go_to {

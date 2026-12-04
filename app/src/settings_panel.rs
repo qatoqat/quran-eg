@@ -197,6 +197,7 @@ impl Panel {
         theme(ui, colors, settings);
         mushaf_font(ui, colors, settings);
         word_by_word(ui, colors, settings);
+        memorize(ui, colors, settings);
         self.translation_picker(ui, colors, settings);
         sizes(ui, colors, settings);
         pointer(ui, colors, settings);
@@ -405,6 +406,28 @@ fn word_by_word(ui: &mut Ui, colors: &Colors, settings: &mut Settings) {
     });
 }
 
+/// Memorizing's flashlight: the words under the mouse (and those the voice pointer has heard) shown a moment.
+fn memorize(ui: &mut Ui, colors: &Colors, settings: &mut Settings) {
+    legend(ui, "Memorizing");
+    help(ui, colors, "The lines button in the top bar hides the words; click one to see it.");
+    let label = if cfg!(target_arch = "wasm32") {
+        "Flashlight: show the words under the mouse"
+    } else {
+        "Flashlight: show the words under the mouse, and the words read as the voice pointer hears them"
+    };
+    ui.checkbox(&mut settings.hifz_light, label);
+    if settings.hifz_light {
+        ui.add_space(4.0);
+        small_caps(ui, colors, "Reach");
+        segmented(ui, colors, &mut settings.light_reach, &[(0, "The word"), (1, "±1 word"), (2, "±2 words")]);
+        help(ui, colors, if cfg!(target_arch = "wasm32") {
+            "The word under the mouse, and as many words either side of it on its line."
+        } else {
+            "The mouse: its word, and as many either side of it on the line. The voice: a word lights once you have gone on to the next word, or stopped after it, and as many before it as were recited in a row up to it (never a word skipped)."
+        });
+    }
+}
+
 fn sizes(ui: &mut Ui, colors: &Colors, settings: &mut Settings) {
     legend(ui, "Text size and layout");
     range(ui, "Arabic text", &mut settings.arabic_font_scale, 1..=10, 1, "");
@@ -412,6 +435,7 @@ fn sizes(ui: &mut Ui, colors: &Colors, settings: &mut Settings) {
     range(ui, "Space between words", &mut settings.word_spacing, 0..=10, 1, "");
     range(ui, "Space above word meanings", &mut settings.meaning_spacing, 0..=10, 1, "");
     range(ui, "Line spacing", &mut settings.line_spacing, 0..=10, 1, "");
+    ui.checkbox(&mut settings.line_separators, "Dashed line after every fifth line");
     let width = format!("Content width · {} px", settings::content_width_px(settings.content_width));
     range(ui, &width, &mut settings.content_width, 0..=10, 1, "");
     help(
@@ -494,6 +518,13 @@ fn voice(ui: &mut Ui, colors: &Colors, settings: &mut Settings, (listener, joine
     );
     check(ui, &mut voice.auto_scroll, "Keep the line being read in view");
     if voice.auto_scroll {
+        help(
+            ui,
+            colors,
+            "A scroll or page turn of yours while you are silent is left as it is, to look back or ahead; reading on, \
+             the view follows you again (off screen, after the usual countdown). A toast offers to go straight back to \
+             the place last read.",
+        );
         millis(ui, "Wait before following to a far place", &mut voice.far_wait_ms, 0..=20000, 500);
         help(
             ui,

@@ -92,6 +92,7 @@ pub fn normalize(s: &mut Settings) {
     s.line_spacing = s.line_spacing.min(10);
     s.meaning_spacing = s.meaning_spacing.min(10);
     s.content_width = s.content_width.min(10);
+    s.light_reach = s.light_reach.min(2);
     let custom = &mut s.custom_theme;
     custom.background = super::sanitize_color(&custom.background).unwrap_or_else(|| super::DEFAULT_CUSTOM_BACKGROUND.into());
     custom.accent = super::sanitize_color(&custom.accent).unwrap_or_else(|| super::DEFAULT_ACCENT.into());
@@ -472,9 +473,9 @@ mod tests {
     fn the_model_and_memorizing_carry_over_and_default_to_what_was_before() {
         // Settings of before: the listener's own model/, the words shown.
         let s = from_json(r#"{"theme":"Dark","voice":{"listener":"/opt/qv"}}"#).unwrap();
-        assert_eq!((s.voice.model.as_str(), s.hifz), ("", false));
+        assert_eq!((s.voice.model.as_str(), s.hifz, s.hifz_light, s.light_reach), ("", false, false, 0));
         assert_eq!(crate::settings::model_folder(&s.voice.model), "model");
-        let mut s = Settings { hifz: true, ..Default::default() };
+        let mut s = Settings { hifz: true, hifz_light: true, light_reach: 2, ..Default::default() };
         s.voice.model = "g-b".into();
         assert_eq!(from_json(&to_json(&s)), Some(s.clone()));
         assert_eq!(crate::settings::model_folder(&s.voice.model), "models/g-b");
@@ -483,6 +484,8 @@ mod tests {
             let json = serde_json::json!({ "voice": { "model": raw } }).to_string();
             assert_eq!(from_json(&json).unwrap().voice.model, kept, "{raw:?}");
         }
+        // The flashlight reaches two words at the most.
+        assert_eq!(from_json(r#"{"hifz":true,"hifz_light":true,"light_reach":9}"#).map(|s| (s.hifz_light, s.light_reach)), Some((true, 2)));
         // Memorizing hides the verse translations under the pages where they are: they keep their place.
         let s = Settings { show_page_translation: true, hifz: true, ..Default::default() };
         assert!(s.page_translations() && Settings { hifz: false, ..s }.page_translations());

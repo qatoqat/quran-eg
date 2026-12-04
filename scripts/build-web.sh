@@ -41,7 +41,7 @@ sed "s|<base href=\"/\">|<base href=\"$base\">|" app/web/index.html > dist/index
 # Any path below the base (/2, /juz/30, ...) is the app: static hosts serve 404.html for them.
 cp dist/index.html dist/404.html
 cp -r app/web/fonts dist/fonts
-cp packaging/quran-eg.svg dist/icon.svg
+cp packaging/quran-eg.png dist/icon.png
 # (GitHub Pages: files are served as they are, without Jekyll.)
 : > dist/.nojekyll
 

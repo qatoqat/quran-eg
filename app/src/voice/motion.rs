@@ -1,19 +1,18 @@
-//! How the voice pointer and its accuracy range move between the listener's updates: the follower of
-//! quran-voice's `qv-motion` (the quran.com extension moves its pointer the same way). Positions are in
-//! words (word index + fraction through the word). Updates arrive every ~320 ms and are bursty (a word
-//! held, then several at once), so the pointer runs on at the reader's measured pace, never more than
-//! `max_ahead` past the evidence, and eases toward each new estimate along its curve; the range's two
-//! edges ease to either side of it, each by its own curve. When the evidence falls behind the pointer,
-//! the pointer waits (`wait`) before easing back, while the range's start reaches back to the reader;
-//! going back more than `fade_back` words, or forward more than `far_jump`, is a jump: the pointer
-//! fades over instead.
+//! How the voice pointer and its accuracy range move between the listener's updates: the follower of quran-voice's
+//! `qv-motion` (the quran.com extension moves its pointer the same way; Tuned movement, `TUNED` and `TUNED_FLOW`, is this
+//! app's own: neither has it). Positions are in words (word index + fraction through the word). Updates arrive every
+//! ~320 ms and are bursty (a word held, then several at once), so the pointer runs on at the reader's measured pace,
+//! never more than `max_ahead` past the evidence, and eases toward each new estimate along its curve; the range's two
+//! edges ease to either side of it, each by its own curve. When the evidence falls behind the pointer, the pointer waits
+//! (`wait`) before easing back, while the range's start reaches back to the reader; going back more than `fade_back`
+//! words, or forward more than `far_jump`, is a jump: the pointer fades over instead.
 //!
 //! With "Follow tajweed timing" and a listener that plans (quran-voice's DESIGN §35), the pointer plays the listener's
 //! plan instead: on the voice through fluent reading, creeping across a held letter (a madd, a ghunnah), waiting at a
-//! word's end once the evidence is stale, resting where the reader stopped, never past the evidenced letter by more
-//! than `max_ahead`, the ayah's end or the end of the line the evidence is on (`set_stop`). The plan's clock and the
-//! run-on count only while the voice is present (`voice`), and in silence the pointer dims (`dim`). Without plans and
-//! voice news it moves exactly as before.
+//! word's end once the evidence is stale, resting about where the reader stopped (Tuned movement reads the plan `lead` s
+//! on, so up to that much further), never past the evidenced letter by more than `max_ahead`, the ayah's end or the end
+//! of the line the evidence is on (`set_stop`). The plan's clock and the run-on count only while the voice is present
+//! (`voice`), and in silence the pointer dims (`dim`). Without plans and voice news it moves exactly as before.
 use std::collections::VecDeque;
 
 use quran_core::settings::{Voice, VoiceGlide};
@@ -53,10 +52,22 @@ pub struct Params {
     pub fresh: f32,
     /// After this long without the voice (s), a plan's remaining flow is dropped: only a new seq starts it again.
     pub expire: f32,
-    /// Share of the plan's own forward motion the pointer takes at once; its glide does the rest.
+    /// Share of the plan's own forward motion the pointer takes at once (its glide does the rest): `ff` within
+    /// `ff_resume` s of the voice coming back from a stop, `ff_flow` otherwise.
     pub ff: f32,
-    /// Seconds of the plan its goal is the mean of.
+    pub ff_flow: f32,
+    pub ff_resume: f32,
+    /// Seconds of the plan its goal is the mean of, centred `lead` s ahead of the plan's clock.
     pub smooth: f32,
+    pub lead: f32,
+    /// Least speed of the plan's goal while the voice is present, as a share of the pace (0: none): a plan run out or a
+    /// slow letter is crept on rather than stopped at, within the evidenced word.
+    pub creep: f32,
+    /// Words before where the creep must wait over which it slows down to it (0: it stops dead there).
+    pub creep_soft: f32,
+    /// Words behind where the plan has the reader from which, outside a silence and going forward, the pointer's glide is
+    /// shortened in proportion to how far behind it is (0: never), though never to faster than `CATCH_UP_SPEED`.
+    pub catch_up: f32,
     /// The plan's clock and the run-on count only while the voice is present, and with plans nothing moves on after a
     /// long silence until the voice is back ("Hold while you are quiet", always with tajweed timing).
     pub voice: bool,
@@ -83,12 +94,24 @@ pub struct Params {
     pub skipped: Option<u32>,
 }
 
-/// Tuned movement's glides and run-on, from the user's recitations as the listener heard them: a report every 0.32 s, a
-/// word every 0.64 s (half of them 0.32-0.96 s), 1.3 words a second, the listener ~0.09 s behind the voice. The pointer
-/// eases over 1.5 reports (a missed report does not stall it; 0.5 s was the smoothest by eye too), the range's edge
-/// behind over a word's time, so it lets go softly; it runs on half a word (the 0.4 s from voice to pointer at that
-/// pace) and waits a slow word's time (0.96 s) before easing back.
+/// Tuned movement's glides and run-on, from public recitations only (quran-voice's data/dev2, eval/abdal and fresh: ten
+/// readings of surahs 36, 56, 67 and 78, 919 fluent words) as models h-a and g-b heard them: a report every 0.32 s (p90
+/// 0.96 s), a word every 1.0 s (half of them 0.56-1.44 s), the listener ~0.1 s behind the voice. The pointer eases over
+/// 1.5 reports (0.48 s; at 0.3 s it stopped 47% more often and ran ahead, at 0.7 s it caught up 0.27 s later), the
+/// range's edge behind over most of a word's time, so it lets go softly; it runs on half a word and waits a word's time
+/// (1 s) before easing back.
 const TUNED: (u16, u16, u8, u16) = (480, 640, 5, 1000);
+/// Tuned movement with plans (`ff_flow`, `ff_resume`, `lead`, `creep`, `creep_soft`, `catch_up`), set by replaying the
+/// same public recitations, as models h-a, g-b and x7r1 heard them, through the pointer frame by frame (a dev harness kept
+/// out of the repo) and checked on four readings it was not set on: a plan runs 0.44 s on and 21% of new places come
+/// 0.64 s or more apart, so taken almost whole at once (`ff` 0.85) the pointer ran to a plan's end and waited, and
+/// stopped with each slow letter. A tenth at once, the plan read 0.35 s on, a creep at 0.6 of the pace within the
+/// evidenced word that slows over its last 0.3 word, and the glide shortened once 0.3 word behind the plan with the voice
+/// present (never to faster than `CATCH_UP_SPEED`): 0.26 -> 0.11 stops a word (unseen 0.28 -> 0.17), most of the rest at
+/// a word's end waiting for news, half a word or more behind 3.8% -> 3.3% of the time (unseen 2.1% -> 2.3%), lag p90
+/// 0.40 -> 0.38 words, speed's variation 0.68 -> 0.61, no more lurches (glides over 4 words a second), for 0.01 word
+/// more lag at the median.
+const TUNED_FLOW: (f32, f32, f32, f32, f32, f32) = (0.1, 0.6, 0.35, 0.6, 0.3, 0.3);
 
 impl Params {
     pub fn of(v: &Voice) -> Params {
@@ -108,7 +131,13 @@ impl Params {
             fresh: f32::from(m.stale_wait_ms) / 1000.0,
             expire: 0.4,
             ff: 0.85,
+            ff_flow: 0.85,
+            ff_resume: 0.0,
             smooth: 0.24,
+            lead: 0.0,
+            creep: 0.0,
+            creep_soft: 0.0,
+            catch_up: 0.0,
             // Tajweed timing plays the plan as it was benched: on the voice.
             voice: m.hold_when_quiet || m.follow_tajweed,
             paced: false,
@@ -128,6 +157,7 @@ impl Params {
             (p.pointer, p.start, p.end) = (smooth(glide), smooth(behind), smooth(glide));
             (p.max_ahead, p.wait) = (f32::from(ahead) / 10.0, f32::from(wait) / 1000.0);
             p.paced = true;
+            (p.ff_flow, p.ff_resume, p.lead, p.creep, p.creep_soft, p.catch_up) = TUNED_FLOW;
         }
         p
     }
@@ -164,9 +194,10 @@ pub struct Plan {
     pub seq: u32,
     /// Seconds from the place's last forward progress to the moment `now` describes.
     pub age: f32,
-    /// The place's word (index in the whole Quran) and letter, no display lead, and where that letter ends.
+    /// The place's word (index in the whole Quran) and letter, no display lead, and where that letter ends (none from a
+    /// listener that does not say: `evidenced`).
     pub ev: (u32, u16),
-    pub ev_end: f32,
+    pub ev_end: Option<f32>,
     /// Where the reader is when the message is shown.
     pub now: f32,
     /// The path's corners after `now`, as (seconds, words) from it; where they end the reader is waited for.
@@ -176,6 +207,11 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Where the evidenced letter ends: no further than where the reader is when the listener does not say.
+    pub fn evidenced(&self) -> f32 {
+        self.ev_end.unwrap_or(self.now)
+    }
+
     /// The path `secs` after the message is shown: from `now` along the knots, waiting where they end.
     pub fn position(&self, secs: f32) -> f32 {
         let secs = secs.max(0.0);
@@ -205,6 +241,10 @@ const PACED_FROM: f32 = 0.5;
 const MIN_WAIT: f32 = 0.3;
 const GLIDE_SHARE: f32 = 0.6;
 const MIN_GLIDE: f32 = 0.15;
+/// Words a second the pointer catching up (`Params::catch_up`) is never driven past: a smooth glide's speed is the
+/// distance over its time, so the time is never shortened below the distance over this. About three times a fluent
+/// reader's pace, under the 4 words a second at which a glide reads as a lurch.
+const CATCH_UP_SPEED: f32 = 3.5;
 
 /// Seconds of silence that make a stop, and seconds after the voice is back from one in which a step back is followed
 /// at once.
@@ -335,6 +375,8 @@ pub struct Follower {
     /// When news last took the reader on, and the dim: when it last changed course, from and to how dark (1 - opacity).
     forward_at: f64,
     dark: (f64, f32, f32),
+    /// Where the creep (`Params::creep`) has taken the plan's goal.
+    crept: Option<f32>,
 }
 
 impl Follower {
@@ -377,7 +419,7 @@ impl Follower {
     fn forget_plans(&mut self, now: f64, p: &Params) {
         let pending = self.pending.take();
         (self.planned, self.run, self.stashed, self.seq, self.locked, self.excursion, self.no_wait) = (false, None, None, None, None, None, false);
-        (self.settle, self.retract, self.goal_prev, self.held_at) = (None, false, None, None);
+        (self.settle, self.retract, self.goal_prev, self.held_at, self.crept) = (None, false, None, None, None);
         if let Some(q) = pending {
             self.place(q.c, Reading::Tentative, q.conf, q.speed, q.t, now, p);
         }
@@ -469,6 +511,7 @@ impl Follower {
             self.seen.clear();
             self.behind_since = None;
             self.spawned = true;
+            self.crept = None;
         } else {
             for part in [&mut self.pointer, &mut self.start, &mut self.end] {
                 part.retarget(now);
@@ -490,6 +533,10 @@ impl Follower {
         }
         if jump == Jump::Respawn {
             self.held_at = None;
+        }
+        // A place behind where the creep has gone (a step back, or the listener's own correction): followed from there.
+        if self.crept.is_some_and(|k| c < k) {
+            self.crept = None;
         }
         if self.planned && self.hushed(now, p) {
             self.held_at.get_or_insert(self.pointer.x);
@@ -547,7 +594,7 @@ impl Follower {
     pub fn hide(&mut self) {
         self.target = None;
         self.parked = None;
-        (self.run, self.stashed, self.pending, self.excursion) = (None, None, None, None);
+        (self.run, self.stashed, self.pending, self.excursion, self.crept) = (None, None, None, None, None);
     }
 
     /// The opacity the pointer is drawn at, times the view's fades: after the delay without the voice or news of the
@@ -592,28 +639,43 @@ impl Follower {
     /// evidenced letter.
     fn plan_goal(&mut self, now: f64, dt: f32, present: bool, p: &Params) -> Option<f32> {
         let (hush, x) = (self.hush, self.pointer.x);
-        let run = self.run.as_mut().filter(|_| self.reading == Some(Reading::Locked))?;
+        let Some(run) = self.run.as_mut().filter(|_| self.reading == Some(Reading::Locked)) else {
+            self.crept = None;
+            return None;
+        };
         run.absent = if present { 0.0 } else { run.absent + dt };
         run.expired |= run.absent >= p.expire;
         if !run.expired {
             run.clock += dt * (1.0 - hush);
         }
-        if p.strict
-            && let Some((_, b)) = run.plan.hold
-        {
-            run.clock = run.clock.min(b);
-        }
+        // Strict, a held letter's expected end is as far as the plan's clock goes, its lead and the creep included.
+        let held_end = run.plan.hold.filter(|_| p.strict).map(|(_, b)| b);
+        let until = held_end.unwrap_or(f32::INFINITY);
+        run.clock = run.clock.min(until);
         let h = p.smooth / 2.0;
-        let cap = run.plan.ev_end + p.max_ahead;
-        let mut goal = ([-h, -h / 2.0, 0.0, h / 2.0, h].iter().map(|o| run.plan.position(run.clock + o)).sum::<f32>() / 5.0).min(cap);
+        let cap = run.plan.evidenced() + p.max_ahead;
+        let led = |o: f32| run.plan.position((run.clock + p.lead).min(until) + o);
+        let mut goal = ([-h, -h / 2.0, 0.0, h / 2.0, h].into_iter().map(led).sum::<f32>() / 5.0).min(cap);
         let mut at_plan = run.plan.position(run.clock).min(cap);
         let ev = run.plan.ev.0 as f32;
+        if p.creep > 0.0 && !run.stale {
+            let on = present && !run.expired;
+            let end = cap.min(ev + 0.95).min(held_end.map_or(f32::INFINITY, |b| run.plan.position(b)));
+            let speed = |c: f32| p.creep * self.pace * if p.creep_soft > 0.0 { ((end - c) / p.creep_soft).clamp(0.0, 1.0) } else { 1.0 };
+            let mut crept = self.crept.map_or(goal, |c| if on { c + dt * (1.0 - hush) * speed(c) } else { c });
+            // The soft end is approached geometrically: arrived within a thousandth of a word, it rests there.
+            if on && (0.0..1e-3).contains(&(end - crept)) {
+                crept = end;
+            }
+            goal = crept.min(end).max(goal);
+            self.crept = Some(goal);
+        }
         if p.fresh > 0.0 && run.plan.age + (now - run.at) as f32 > p.fresh && run.at_plan < ev + 0.96 {
             goal = goal.min(ev + 0.95);
             at_plan = at_plan.min(ev + 0.95);
         }
         if run.stale {
-            goal = goal.min(x.max(run.plan.ev_end));
+            goal = goal.min(x.max(run.plan.evidenced()));
         }
         run.at_plan = at_plan;
         Some(goal)
@@ -764,7 +826,8 @@ impl Follower {
                 && goal > gp
                 && f64::from(goal) >= self.pointer.at()
             {
-                self.pointer.advance((goal - gp) * p.ff, goal);
+                let resumed = self.resumed_at.is_some_and(|r| now - r < f64::from(p.ff_resume));
+                self.pointer.advance((goal - gp) * if resumed { p.ff } else { p.ff_flow }, goal);
             }
             self.goal_prev = Some(goal);
         }
@@ -772,7 +835,15 @@ impl Follower {
         // stays ahead of the pointer.
         let goals = [goal, est - half, goal + half];
         // While plans play the pointer's place is kept to the last bit (`Glider::step_exact`).
-        let x = if self.planned { self.pointer.step_exact(goals[0], now, dt, p.pointer) } else { self.pointer.step(goals[0], now, dt, p.pointer) };
+        // Well behind where the plan has the reader (news came in a burst), outside a silence: caught up with sooner,
+        // but no faster than `CATCH_UP_SPEED` (a glide that is faster on its own, over several words, stays as it is).
+        let mut ease = p.pointer;
+        let behind = self.run.as_ref().filter(|_| planned.is_some()).map_or(0.0, |r| r.at_plan - self.pointer.x);
+        if p.catch_up > 0.0 && behind > p.catch_up && self.quiet_from.is_none() && goals[0] > self.pointer.x {
+            let gap = goals[0] - self.pointer.x;
+            ease.secs = (ease.secs * p.catch_up / behind).max(gap / CATCH_UP_SPEED).min(ease.secs);
+        }
+        let x = if self.planned { self.pointer.step_exact(goals[0], now, dt, ease) } else { self.pointer.step(goals[0], now, dt, p.pointer) };
         let start = self.start.step(goals[1], now, dt, p.start).min(x);
         let end = self.end.step(goals[2], now, dt, p.end).max(x);
         self.steady = [0, 1, 2].map(|k| goals[k] == self.goals[k]);
@@ -1184,7 +1255,7 @@ mod tests {
     /// A plan on word 10 (four letters of 0.2375 words): the reader at `now`, the evidenced letter's end `ev_end`.
     fn plan(seq: u32, now: f32, ev_end: f32, knots: &[(f32, f32)], hold: Option<(f32, f32)>) -> Plan {
         let ev = (now.floor() as u32, ((now.fract() / 0.2375) as u16).min(3));
-        Plan { seq, age: 0.1, ev, ev_end, now, knots: knots.to_vec(), hold }
+        Plan { seq, age: 0.1, ev, ev_end: Some(ev_end), now, knots: knots.to_vec(), hold }
     }
 
     /// A follower that has heard the voice (from clock 0).
@@ -1216,6 +1287,190 @@ mod tests {
         assert!(at(5.0) > 10.85 && at(5.6) > 10.93, "crept through the hold: {} {}", at(5.0), at(5.6));
         f.update_plan(&plan(2, 11.05, 11.24, &[(0.3, 0.19)], None), Reading::Locked, 0.9, 6.0, 7.0, 7.0, &p);
         assert!(last(&play(&mut f, 7.0, 0.5, &p, true)) > 11.05);
+    }
+
+    #[test]
+    fn a_plan_run_out_is_crept_on_while_the_voice_is_present_within_its_word() {
+        let drawn = |creep: f32, present: bool| {
+            let p = Params { creep, max_ahead: 2.0, ..tajweed() };
+            let mut f = heard_voice();
+            f.update_plan(&plan(1, 10.1, 10.3, &[(0.3, 0.15)], None), Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
+            let mut xs = play(&mut f, 4.0, 0.4, &p, true);
+            xs.extend(play(&mut f, 4.4, 4.0, &p, present));
+            xs
+        };
+        assert!(most(&drawn(0.0, true)) < 10.26, "without the creep it waits at the plan's end");
+        let crept = drawn(0.6, true);
+        let at = |t: f64| crept.iter().find(|x| x.0 >= t).unwrap().1;
+        assert!(at(5.0) > 10.3 && at(6.0) > at(5.0) + 0.1, "crept on: {} {}", at(5.0), at(6.0));
+        assert!(most(&crept) <= 10.95 + 1e-3, "never into the next word: {}", most(&crept));
+        assert!(most(&drawn(0.6, false)) < 10.3, "not without the voice: {}", most(&drawn(0.6, false)));
+    }
+
+    /// A reader going on at a word a second, a letter (a quarter word) at a time, each letter held 0.2 of its time at
+    /// either end; the listener's report every 0.32 s, 0.1 s late, its plan 0.44 s on, and two of every six reports with
+    /// no new place (news 0.96 s apart). After the first 1.5 s, the drawn pointer's stops (under a tenth of the pace for
+    /// 80 ms or more): how many, the longest (ms), and how far behind the reader it is on average (words).
+    fn fluent_stops(p: &Params) -> (usize, f64, f32) {
+        let reader = |t: f64| {
+            let u = (t - 4.0).max(0.0) * 4.0;
+            10.0 + 0.25 * (u.floor() + ((u.fract() - 0.2) / 0.6).clamp(0.0, 1.0)) as f32
+        };
+        let mut f = heard_voice();
+        let (mut xs, mut seq) = (Vec::new(), 0);
+        for k in 0..36 {
+            let (t, heard) = (4.0 + 0.32 * f64::from(k), 4.0 + 0.32 * f64::from(k) - 0.1);
+            seq += u32::from(k % 6 < 4);
+            let now = reader(heard);
+            let letter = ((now.fract() / 0.25) as u16).min(3);
+            let knots = (1..=4).map(|i| (0.11 * i as f32, reader(heard + 0.11 * f64::from(i)) - now)).collect::<Vec<_>>();
+            let plan = Plan { seq, age: 0.1, ev: (now as u32, letter), ev_end: Some(now.floor() + 0.25 * f32::from(letter + 1)), now, knots, hold: None };
+            f.update_plan(&plan, Reading::Locked, 0.9, UNITS_PER_WORD, heard as f32, t, p);
+            xs.extend(play(&mut f, t, 0.32, p, true));
+        }
+        let late: Vec<f32> = xs.iter().filter(|x| x.0 >= 5.5).map(|x| reader(x.0) - x.1).collect();
+        let (mut stops, mut longest, mut since) = (0, 0.0f64, None);
+        for w in xs.windows(5).filter(|w| w[0].0 >= 5.5) {
+            if (w[4].1 - w[0].1) / (w[4].0 - w[0].0) as f32 >= 0.1 {
+                if let Some(s) = since.take() {
+                    let ms = (w[0].0 - s) * 1000.0;
+                    stops += usize::from(ms >= 80.0);
+                    longest = longest.max(ms);
+                }
+            } else {
+                since.get_or_insert(w[0].0);
+            }
+        }
+        // A stop still open at the end counts too.
+        if let (Some(s), Some(end)) = (since, xs.last()) {
+            let ms = (end.0 - s) * 1000.0;
+            stops += usize::from(ms >= 80.0);
+            longest = longest.max(ms);
+        }
+        (stops, longest, late.iter().sum::<f32>() / late.len() as f32)
+    }
+
+    /// Tuned movement with tajweed timing and the hold while quiet (the stale wait as set by default), and the same with
+    /// the plan's motion as before tuned movement took it on (as movement set by hand plays it): taken almost whole at
+    /// once, no lead, no creep, no catching up.
+    fn tuned() -> (Params, Params) {
+        let motion = quran_core::settings::VoiceMotion { follow_tajweed: true, hold_when_quiet: true, ..Default::default() };
+        let tuned = Params::of(&Voice { tuned: true, motion: motion.clone(), ..Voice::default() });
+        let hand = Params::of(&Voice { tuned: false, motion, ..Voice::default() });
+        let Params { ff_flow, ff_resume, lead, creep, creep_soft, catch_up, .. } = hand;
+        (tuned, Params { ff_flow, ff_resume, lead, creep, creep_soft, catch_up, ..tuned })
+    }
+
+    #[test]
+    fn tuned_movement_follows_a_fluent_reader_through_its_letters_without_stopping() {
+        let (tuned, before) = tuned();
+        let ((n0, long0, late0), (n, long, late)) = (fluent_stops(&before), fluent_stops(&tuned));
+        assert!(n0 >= 3 && long0 >= 200.0, "taken almost whole, a plan run out stopped it: {n0} stops, longest {long0:.0} ms");
+        assert!(n == 0 && long < 80.0, "tuned: {n} stops, longest {long:.0} ms");
+        assert!(late < late0 + 0.1, "and not much further behind: {late} words against {late0}");
+    }
+
+    /// News in a burst puts the reader 1.2 words past the pointer: with the voice present tuned movement catches up
+    /// sooner than its glide alone would, never past the plan; in a silence it glides as before.
+    #[test]
+    fn tuned_movement_catches_up_with_a_burst_of_news_while_the_voice_is_present() {
+        let (tuned, _) = tuned();
+        let drawn = |catch_up: f32, present: bool| {
+            let p = Params { catch_up, ..tuned };
+            let mut f = heard_voice();
+            f.update_plan(&plan(1, 10.1, 10.2375, &[(0.3, 0.05)], None), Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
+            play(&mut f, 4.0, 0.3, &p, true);
+            f.update_plan(&plan(2, 11.3, 11.475, &[(0.44, 0.1)], None), Reading::Locked, 0.9, 6.0, 4.3, 4.3, &p);
+            let xs = play(&mut f, 4.3, 0.6, &p, present);
+            (xs.iter().find(|x| x.0 >= 4.5).unwrap().1, most(&xs))
+        };
+        let ((glide, _), (caught, most_on)) = (drawn(0.0, true), drawn(tuned.catch_up, true));
+        assert!(caught > glide + 0.15 && most_on <= 11.4 + 1e-3, "{caught} against {glide}, at most {most_on}");
+        assert_eq!(drawn(0.0, false), drawn(tuned.catch_up, false), "in a silence, as before");
+    }
+
+    /// News a burst of 1.2 or 4 words on: catching up never drives the pointer faster than `CATCH_UP_SPEED`, more than
+    /// its glide alone would, so a correction of several words is a glide, not a jump.
+    #[test]
+    fn tuned_movement_catches_up_without_lurching() {
+        let (tuned, _) = tuned();
+        let fastest = |catch_up: f32, on: f32| {
+            let p = Params { catch_up, ..tuned };
+            let mut f = heard_voice();
+            f.update_plan(&plan(1, 10.1, 10.2375, &[(0.3, 0.05)], None), Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
+            let from = last(&play(&mut f, 4.0, 0.3, &p, true));
+            f.update_plan(&plan(2, 10.1 + on, 10.2375 + on, &[(0.44, 0.1)], None), Reading::Locked, 0.9, 6.0, 4.3, 4.3, &p);
+            let xs = play(&mut f, 4.3, 1.5, &p, true);
+            let speeds = xs.windows(2).map(|w| (w[1].1 - w[0].1) / (w[1].0 - w[0].0) as f32);
+            (speeds.fold(f32::NEG_INFINITY, f32::max), xs.iter().filter(|x| x.1 < from + 0.9 * (on - 0.05)).count())
+        };
+        for on in [1.2, 4.0] {
+            let ((glide, frames0), (caught, frames)) = (fastest(0.0, on), fastest(tuned.catch_up, on));
+            assert!(caught <= glide.max(CATCH_UP_SPEED) + 0.25, "{on} words on: {caught} words a second against {glide}");
+            assert!(frames <= frames0 && frames >= 6, "{on} words on: {frames} frames to get there against {frames0}");
+        }
+    }
+
+    /// The reader 1.2 words into word 11 steps back to word 10's second letter (within `fade_back`) and reads on from there
+    /// slowly, a report every 0.32 s, after a stop or straight on: tuned movement follows them back as movement without the
+    /// creep does.
+    #[test]
+    fn tuned_movement_follows_a_step_back_within_a_word() {
+        let (tuned, before) = tuned();
+        let back = |p: &Params, stop: bool| {
+            let mut f = heard_voice();
+            f.update_plan(&plan(1, 11.0, 11.24, &[(0.3, 0.2)], None), Reading::Locked, 0.9, 6.0, 4.0, 4.0, p);
+            play(&mut f, 4.0, 0.6, p, true);
+            let from = last(&play(&mut f, 4.6, 0.6, p, !stop));
+            f.voice(true, false, 5.2);
+            let mut xs = Vec::new();
+            for k in 0..7 {
+                let (t, now) = (5.2 + 0.32 * f64::from(k), 10.3 + 0.05 * k as f32);
+                f.update_plan(&plan(2 + k, now, 10.475, &[(0.44, 0.07)], None), Reading::Locked, 0.9, 1.0, t as f32, t, p);
+                xs.extend(play(&mut f, t, 0.32, p, true));
+            }
+            let at = |t: f64| xs.iter().find(|x| x.0 >= t).unwrap().1;
+            (from, at(5.7), last(&xs))
+        };
+        for stop in [true, false] {
+            let ((_, mid0, end0), (from, mid, end)) = (back(&before, stop), back(&tuned, stop));
+            assert!(from > 11.1, "stop {stop}: the pointer was in word 11: {from}");
+            assert!(end < 10.75 && (end - end0).abs() < 0.15, "stop {stop}: back with the reader: {end} against {end0}");
+            if stop {
+                assert!(mid < 10.7 && (mid - mid0).abs() < 0.1, "after a stop, at once: {mid} against {mid0}");
+            }
+        }
+    }
+
+    /// Strict release under tuned movement: a held letter (word 10's third, expected to end 0.6 s on) still sounding is
+    /// not left, the plan's lead and the creep notwithstanding, until the next letter is heard.
+    #[test]
+    fn tuned_movement_with_strict_release_waits_in_a_held_letter_for_the_next() {
+        let (tuned, _) = tuned();
+        let p = Params { strict: true, ..tuned };
+        let mut f = heard_voice();
+        let held = plan(1, 10.5, 10.7125, &[(0.6, 0.2), (1.0, 0.45)], Some((0.0, 0.6)));
+        f.update_plan(&held, Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
+        let xs = play(&mut f, 4.0, 2.0, &p, true);
+        assert!(most(&xs) <= 10.7125 + 1e-3 && last(&xs) > 10.65, "held: {} {}", most(&xs), last(&xs));
+        f.update_plan(&plan(2, 10.72, 10.95, &[(0.4, 0.2)], None), Reading::Locked, 0.9, 6.0, 6.0, 6.0, &p);
+        assert!(last(&play(&mut f, 6.0, 0.5, &p, true)) > 10.75, "and left on the next");
+    }
+
+    /// Strict release with movement set by hand, as it always was: the plan's clock stops at a held letter's expected end
+    /// (0.6 s) and its goal is the mean of the plan from 0.12 s before that to 0.12 s after.
+    #[test]
+    fn strict_release_set_by_hand_stops_the_plans_clock_at_a_held_letters_end() {
+        let p = Params { strict: true, fresh: 0.0, max_ahead: 2.0, ..tajweed() };
+        assert_eq!((p.lead, p.creep, p.catch_up), (0.0, 0.0, 0.0));
+        let held = plan(1, 10.5, 10.7125, &[(0.6, 0.2), (1.0, 0.45)], Some((0.0, 0.6)));
+        let mut f = heard_voice();
+        f.update_plan(&held, Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
+        let goal = (1..=90).map(|k| f.plan_goal(4.0 + f64::from(k) * FRAME, FRAME as f32, true, &p)).last().flatten().unwrap();
+        let h = p.smooth / 2.0;
+        let mean = [-h, -h / 2.0, 0.0, h / 2.0, h].iter().map(|o| held.position(0.6 + o)).sum::<f32>() / 5.0;
+        assert_eq!(goal, mean);
+        assert!((goal - 10.7105).abs() < 1e-4, "{goal}");
     }
 
     #[test]
@@ -1283,7 +1538,7 @@ mod tests {
     fn a_tentative_excursion_waits_a_block_and_its_return_is_followed_at_once() {
         let p = tajweed();
         let locked = |f: &mut Follower, seq, now: f32, t: f64| {
-            let pl = Plan { ev: (20, 1), ev_end: 20.475, ..plan(seq, now, 0.0, &[(0.3, 0.1)], None) };
+            let pl = Plan { ev: (20, 1), ev_end: Some(20.475), ..plan(seq, now, 0.0, &[(0.3, 0.1)], None) };
             f.update_plan(&pl, Reading::Locked, 0.9, 6.0, t as f32, t, &p);
         };
         let mut f = heard_voice();
@@ -1370,7 +1625,7 @@ mod tests {
         let mut f = Follower::default();
         f.update_plan(&Plan { age: 0.0, ..plan(1, 10.5, 10.7125, &[], None) }, Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
         quietly(&mut f, 4.0, 2.0, &p);
-        let on = Plan { seq: 2, age: 0.4, ev: (10, 3), ev_end: 10.95, now: 11.07, knots: vec![(0.5, 0.2)], hold: None };
+        let on = Plan { seq: 2, age: 0.4, ev: (10, 3), ev_end: Some(10.95), now: 11.07, knots: vec![(0.5, 0.2)], hold: None };
         f.update_plan(&on, Reading::Locked, 0.9, 6.0, 6.0, 6.0, &p);
         let most = (1..=90).map(|k| f.tick(6.0 + f64::from(k) * FRAME, FRAME as f32, &p).unwrap().x).fold(f32::MIN, f32::max);
         assert!(most > 11.2, "{most}");
@@ -1383,7 +1638,7 @@ mod tests {
         for w in [10u32, 30_000, 72_500, 73_000, 77_400] {
             let wf = w as f32;
             let mut f = Follower::default();
-            f.update_plan(&Plan { seq: 1, age: 0.0, ev: (w, 0), ev_end: wf + 0.2375, now: wf + 0.1, knots: vec![(0.3, 0.3)], hold: None }, Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
+            f.update_plan(&Plan { seq: 1, age: 0.0, ev: (w, 0), ev_end: Some(wf + 0.2375), now: wf + 0.1, knots: vec![(0.3, 0.3)], hold: None }, Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
             let x = quietly(&mut f, 4.0, 3.0, &p);
             assert!(((wf + 0.1) + 0.3 - x).abs() < 0.005, "word {w}: {x}");
         }
@@ -1396,7 +1651,7 @@ mod tests {
         let p = tajweed();
         for now in [102.8f32, 103.1] {
             let mut f = heard_voice();
-            let pl = Plan { seq: 1, age: 0.1, ev: (102, 3), ev_end: 102.95, now, knots: vec![(0.3, 0.1), (0.8, 0.3)], hold: None };
+            let pl = Plan { seq: 1, age: 0.1, ev: (102, 3), ev_end: Some(102.95), now, knots: vec![(0.3, 0.1), (0.8, 0.3)], hold: None };
             f.update_plan(&pl, Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
             f.set_ayah_end(Some(110.95));
             f.set_stop(Some(102.95));
@@ -1418,7 +1673,7 @@ mod tests {
                 quietly(&mut f, t, 0.32, &off);
             }
             if had_plan {
-                f.update_plan(&Plan { seq: 1, age: 0.1, ev: (12, 0), ev_end: 12.2, now: 12.1, knots: vec![(0.3, 0.1)], hold: None }, Reading::Locked, 0.9, 7.6, 1.92, 1.92, &on);
+                f.update_plan(&Plan { seq: 1, age: 0.1, ev: (12, 0), ev_end: Some(12.2), now: 12.1, knots: vec![(0.3, 0.1)], hold: None }, Reading::Locked, 0.9, 7.6, 1.92, 1.92, &on);
             } else {
                 f.update(12.1, Reading::Locked, 0.9, 7.6, 1.92, 1.92, &off);
             }
@@ -1452,7 +1707,7 @@ mod tests {
         let p = Params { quiet_delay: 1.0, ..tajweed() };
         let mut f = heard_voice();
         // The reader stops inside word 10, heard on its second letter; the plan would run on into word 11.
-        let pl = Plan { seq: 7, age: 0.1, ev: (10, 1), ev_end: 10.475, now: 10.4, knots: vec![(0.4, 0.3), (1.0, 0.75)], hold: None };
+        let pl = Plan { seq: 7, age: 0.1, ev: (10, 1), ev_end: Some(10.475), now: 10.4, knots: vec![(0.4, 0.3), (1.0, 0.75)], hold: None };
         f.update_plan(&pl, Reading::Locked, 0.9, 6.0, 4.0, 4.0, &p);
         play(&mut f, 4.0, 0.3, &p, true);
         f.update(10.4, Reading::Paused, 0.9, 6.0, 4.3, 4.3, &p);
@@ -1471,7 +1726,7 @@ mod tests {
         g.update(10.45, Reading::Tentative, 0.6, 6.0, 4.3, 4.3, &p);
         let before = last(&play(&mut g, 4.3, 0.32, &p, true));
         g.update_plan(&again, Reading::Locked, 0.9, 6.0, 4.62, 4.62, &p);
-        assert!(most(&play(&mut g, 4.62, 1.0, &p, true)) <= before.max(pl.ev_end) + 1e-3);
+        assert!(most(&play(&mut g, 4.62, 1.0, &p, true)) <= before.max(pl.evidenced()) + 1e-3);
     }
 
     #[test]

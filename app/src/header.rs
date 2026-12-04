@@ -1,6 +1,6 @@
 //! The header, kept to the width of the content column: on the left the view's title (the app's
 //! name on the lists), or the search box while searching; on the right the search button, then
-//! (on the desktop) Replay, Record, Listen, the memorizing button, the Surah | Juz | Page toggle and the settings button.
+//! (on the desktop) Replay, Record, Listen, the memorizing button (with its flashlight beside it while memorizing), the Surah | Juz | Page toggle and the settings button.
 
 use egui::{Align, FontId, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use quran_core::view::{Location, Mode, View};
@@ -25,6 +25,8 @@ pub enum HeaderAction {
     ToggleListen,
     /// Hide the mushaf's words to recite them from memory, or show them again.
     ToggleHifz,
+    /// Memorizing, light the words under the mouse and the voice pointer, or stop.
+    ToggleLight,
     /// Replay the last recording with the voice pointer following it, or stop (or call off) the replay.
     ToggleReplay,
 }
@@ -44,6 +46,8 @@ pub struct HeaderInput {
     pub listening: Option<Listening>,
     /// Memorizing: the words are hidden.
     pub hifz: bool,
+    /// Memorizing's flashlight is on.
+    pub light: bool,
     pub replay: Option<Replaying>,
     /// There is a recording to replay (the button shows only then, or while replaying).
     pub can_replay: bool,
@@ -100,7 +104,23 @@ pub fn show(ui: &mut Ui, env: &mut Env<'_>, search: &mut SearchBox, input: Heade
     } else {
         "Memorize: hide the words but for the ayahs' ends and the pause marks (click a word to see it)"
     };
-    if kit::icon_button(&mut right, colors, Icon::Hifz, input.hifz).on_hover_text(tip).clicked() {
+    // Memorizing in a capsule, with its flashlight on its left while memorizing is on.
+    if input.hifz {
+        let light_tip = match (input.light, cfg!(target_arch = "wasm32")) {
+            (true, _) => "Flashlight off",
+            (false, true) => "Flashlight: show the words under the mouse",
+            (false, false) => "Flashlight: show the words under the mouse, and the words read as the voice pointer hears them",
+        };
+        let [light, hifz] = kit::icon_segments(&mut right, colors, [(Icon::Light, input.light, true), (Icon::Hifz, true, true)]);
+        if light.on_hover_text(light_tip).clicked() {
+            action = Some(HeaderAction::ToggleLight);
+        }
+        if hifz.on_hover_text(tip).clicked() {
+            action = Some(HeaderAction::ToggleHifz);
+        }
+    } else if let [hifz] = kit::icon_segments(&mut right, colors, [(Icon::Hifz, false, true)])
+        && hifz.on_hover_text(tip).clicked()
+    {
         action = Some(HeaderAction::ToggleHifz);
     }
     // The microphone is the desktop app's (the web build has neither button).
@@ -183,6 +203,65 @@ fn toggle(ui: &mut Ui, colors: &Colors, mode: Option<Mode>, targets: &[(Location
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The header drawn with memorizing `hifz` and a title, and a click at `click` (pressed one frame, let go the next):
+    /// the capsules (memorizing's, Surah | Juz | Page), where the title is, and what was clicked.
+    fn header(hifz: bool, click: Option<egui::Pos2>) -> (Vec<Rect>, Option<Rect>, Option<HeaderAction>) {
+        let (ctx, settings) = (egui::Context::default(), quran_core::settings::Settings::default());
+        let colors = Colors::of(&settings, false);
+        let mut fonts = crate::fonts::FontStore::new(&ctx, Vec::new(), None);
+        let client = quran_core::api::Client::new("http://127.0.0.1:9");
+        let (mut search, mut capsules, mut title, mut action) = (SearchBox::default(), Vec::new(), None, None);
+        let at = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let events = [vec![], click.map_or_else(Vec::new, |p| vec![egui::Event::PointerMoved(p), at(p, true)]), click.map_or_else(Vec::new, |p| vec![at(p, false)])];
+        for events in events {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, HEIGHT))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut env = Env { settings: &settings, colors: &colors, fonts: &mut fonts, chapters: &[], juzs: &[], client: &client, bismillah: None, lens: None };
+                let targets = std::array::from_fn(|_| (View::SurahList.at(None), String::new()));
+                let input = HeaderInput {
+                    content_width: 1000.0,
+                    title: Some("Al-Baqarah 2:255".into()),
+                    mode: None,
+                    targets,
+                    settings_open: false,
+                    recording: None,
+                    listening: None,
+                    hifz,
+                    light: false,
+                    replay: None,
+                    can_replay: false,
+                };
+                action = action.take().or(show(ui, &mut env, &mut search, input));
+            });
+            out.textures_delta.clear();
+            capsules = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.corner_radius == egui::CornerRadius::same(255) && r.fill == colors.bg && r.stroke.width == 1.0 => Some(r.rect),
+                _ => None,
+            }).collect::<Vec<_>>();
+            capsules.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            title = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Al-Baqarah 2:255" => Some(Rect::from_min_size(t.pos, t.galley.size())),
+                _ => None,
+            });
+        }
+        (capsules, title, action)
+    }
+
+    #[test]
+    fn the_flashlight_shows_only_while_memorizing() {
+        let (off, _, _) = header(false, None);
+        let (on, _, _) = header(true, None);
+        assert!(off.len() == 2 && on.len() == 2 && off[0].width() < on[0].width(), "{off:?} {on:?}");
+        // Memorizing's is the left capsule (left of Surah | Juz | Page): the flashlight its left half, memorizing its right.
+        let pair = on[0];
+        let (left, right) = (pair.left_center() + vec2(pair.width() / 4.0, 0.0), pair.right_center() - vec2(pair.width() / 4.0, 0.0));
+        assert!(matches!(header(true, Some(left)).2, Some(HeaderAction::ToggleLight)));
+        assert!(matches!(header(true, Some(right)).2, Some(HeaderAction::ToggleHifz)));
+        assert!(matches!(header(false, Some(off[0].center())).2, Some(HeaderAction::ToggleHifz)));
+    }
+
     #[test]
     fn the_clock_reads_minutes_and_seconds() {
         let clock = super::clock;

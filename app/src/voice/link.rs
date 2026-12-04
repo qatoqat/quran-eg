@@ -196,8 +196,8 @@ fn plan(v: &serde_json::Value) -> Option<Plan> {
         seq: num("seq")? as u32,
         age: num("age")? as f32,
         ev: (word as u32, letter as u16),
-        // A listener that does not say where the evidenced letter ends: no further than where the reader is.
-        ev_end: num("ev_end").map_or(now, |e| e as f32),
+        // (A listener that does not say where the evidenced letter ends: `Plan::evidenced`.)
+        ev_end: num("ev_end").map(|e| e as f32),
         now,
         knots,
         hold: pair("hold").map(|(a, b)| (a as f32, b as f32)),
@@ -350,10 +350,11 @@ fn spare_port() -> Result<u16, String> {
 fn spawn(dir: &Path, model: &str, port: u16, file: Option<&Path>) -> Result<(Child, PathBuf), String> {
     let qv = dir.join("qv");
     let run = quran_core::settings::model_folder(model);
-    if !qv.is_file() || !dir.join("ref.json").is_file() || (model.is_empty() && !dir.join(&run).join("model.bpk").is_file()) {
+    let weights = super::installed::weights(&dir.join(&run));
+    if !qv.is_file() || !dir.join("ref.json").is_file() || (model.is_empty() && weights.is_none()) {
         return Err(format!("no listener installed in {} (run scripts/install-listener.sh in quran-voice)", dir.display()));
     }
-    if !dir.join(&run).join("model.bpk").is_file() {
+    if weights.is_none() {
         return Err(format!("no model {model} in {} (choose another in the settings)", dir.join("models").display()));
     }
     let log = match file {
@@ -509,11 +510,11 @@ mod tests {
         let Some(Event::Heard(h)) = parse(msg) else { panic!("a pointer message") };
         let p = h.plan.expect("its plan");
         assert_eq!((p.seq, p.ev, p.knots.len(), p.hold), (7, (37000, 1), 2, Some((0.1, 0.9))));
-        assert!((p.now - 37000.3).abs() < 1e-2 && (p.ev_end - 37000.475).abs() < 1e-2 && (p.position(0.4) - (p.now + 0.1375)).abs() < 5e-3);
+        assert!((p.now - 37000.3).abs() < 1e-2 && p.ev_end.is_some_and(|e| (e - 37000.475).abs() < 1e-2) && (p.position(0.4) - (p.now + 0.1375)).abs() < 5e-3);
         let Some(Event::Replan(q, t)) = parse(r#"{"replan":{"t":12.82,"ev":[37000,2],"seq":8,"age":0.050,"now":37000.500,"plan":[]}}"#) else {
             panic!("a plan alone")
         };
-        assert_eq!((q.seq, t, q.ev_end), (8, 12.82, q.now), "no ev_end: no further than now");
+        assert_eq!((q.seq, t, q.ev_end, q.evidenced()), (8, 12.82, None, q.now), "no ev_end: no further than now");
         assert!(parse(r#"{"voice":{"t":12.84,"db":-31.5}}"#).is_none(), "a level is the link thread's");
         assert!(matches!(read(r#"{"voice":{"t":12.84,"db":-31.5}}"#), Some(Read::Voice(t, db)) if t == 12.84 && db == -31.5));
     }
@@ -530,6 +531,27 @@ mod tests {
     fn a_spare_port_is_free_and_not_the_listeners() {
         let port = spare_port().unwrap();
         assert!(port != 8765 && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_banded_model_starts_and_a_folder_without_weights_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("quran-eg-spawn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("models/sw-r0")).unwrap();
+        std::fs::create_dir_all(dir.join("models/none")).unwrap();
+        std::fs::write(dir.join("qv"), "#!/bin/sh\necho \"$@\"\n").unwrap();
+        std::fs::set_permissions(dir.join("qv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("ref.json"), "{}").unwrap();
+        std::fs::write(dir.join("models/sw-r0/model.qvw"), "x").unwrap();
+        std::fs::write(dir.join("models/sw-r0/banded.json"), r#"{"r":0,"band":64}"#).unwrap();
+        let (mut child, log) = spawn(&dir, "sw-r0", 1, None).unwrap();
+        child.wait().unwrap();
+        assert!(std::fs::read_to_string(log).unwrap().starts_with("listen --run models/sw-r0 "));
+        assert!(spawn(&dir, "none", 1, None).unwrap_err().starts_with("no model none"));
+        assert!(spawn(&dir, "", 1, None).unwrap_err().starts_with("no listener installed"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

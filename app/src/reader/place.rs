@@ -189,6 +189,8 @@ pub struct Placed {
     pub natural: Option<f32>,
     /// Words placed, to be checked against the page's word count.
     pub word_count: usize,
+    /// Where the dashed separators every fifth line go, from the page's top: amid the space under the line before.
+    pub separators: Vec<f32>,
 }
 
 /// What the placement of a page reads.
@@ -428,7 +430,8 @@ pub fn place(mut input: Input<'_>, stamp: u64) -> Placed {
     }
     let pill_y = y + PILL_MARGIN_TOP;
     let height = pill_y + PILL_HEIGHT + PAGE_PAD_BOTTOM + 1.0 + PAGE_MARGIN_BOTTOM;
-    Placed { stamp, rows, height, pill_y, natural: (settled && natural > 0.0).then_some(natural), word_count }
+    let separators = quran_core::separators::gaps(block).into_iter().filter_map(|i| Some(rows.get(i + 1)?.y - m.line_gap / 2.0)).collect();
+    Placed { stamp, rows, height, pill_y, natural: (settled && natural > 0.0).then_some(natural), word_count, separators }
 }
 
 /// Wrap the words of a flowing block right to left inside its box; returns the

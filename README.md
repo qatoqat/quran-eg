@@ -25,9 +25,11 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   or in a tooltip on hover.
 - **Verse translations** under each page (optional), with footnotes and a copy
   action; any of the API's English translations.
-- **Header**, kept to the width of the content: the view's title (`Surah
-  Al-Baqarah`, `Juz 2`, `Page 22`), a memorize button, a search button, a Surah | Juz | Page toggle and
-  a settings button. The toggle's current button flips between that mode's list and
+- **Header**, kept to the width of the content: on the left the reading position
+  (`The Noble Quran: Juz 2 - Surah Al-Baqarah - Page 23`; just `The Noble Quran` on the lists, cut short
+  with an ellipsis when narrow; a click opens the surah list), which a search box replaces while searching
+  and grows to the right; on the right a search button (the first of them), a memorize button, a
+  Surah | Juz | Page toggle and a settings button. The toggle's current button flips between that mode's list and
   reading; the other two open the line being read in their view; each says where it
   leads. There is no list of pages.
 - **Reading position**: the word that starts the top line. It is saved (with the
@@ -36,7 +38,9 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
 - **Settings** in a panel floating over the right edge (the page behind it is the
   live preview): theme (auto, light, dark, sepia, or custom from a background and an
   accent), mushaf font, word-by-word options, translations, text sizes, spacing
-  (between words, above the meanings, under each line), content width, a reading
+  (between words, above the meanings, under each line), a dashed line after every
+  fifth printed line of a page (not beside a banner, at a surah's end, in a run under
+  six lines, on the first two pages nor from Al-Layl on), content width, a reading
   pointer, and a font source. Saved in `~/.config/quran-eg/settings.json`, in the
   same shape quran-dx uses.
 - **Reading pointer** (optional): a dot or ring in place of the mouse cursor below
@@ -44,11 +48,15 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   just travelled (a motion blur, with a strength and a distance), shrinking with
   speed, and a glow that makes the tajweed colours under it more vivid.
 - **Recording and voice pointer** (desktop): the microphone button records your
-  recitation with a note of the word it started at (`~/.local/share/quran-eg/recordings/`),
+  recitation with a note of the word it started at (`~/.local/share/quran-eg/recordings/`; only the latest recording of a session is kept, and it is deleted when the app exits or starts),
   for adapting quran-voice's model to your voice (its `qv enroll`). **Listen** follows the recitation with
   quran-voice's listener and puts a dot on the letter being read, inside an accuracy
   range (a rounded rectangle over the words it could be on, wider when unsure), and
-  keeps the line in view. Settings: the dot's look (as the reading pointer), the
+  keeps the line in view. A scroll or page turn of yours while you are silent is left as it is,
+  to look back or ahead, until you read on: then the view follows you again, off screen after
+  the usual countdown (Moving to …, with Go now and Stay). Once the place last read is out of
+  view a toast offers to go straight back to it ("Last read", with Go back and Dismiss), but
+  not after a page turned on to where the reading goes on. Settings: the dot's look (as the reading pointer), the
   range's colour, height, width, opacity, roundness, outline and edge blur, and the
   motion (an easing curve and glide time each for the pointer and for either edge of
   the range, when to fade over instead of moving back or jumping ahead, how far it
@@ -64,7 +72,12 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   changes: everything keeps its place, nothing is loaded or laid out again, and the words fade out and in
   (0.2 s), as does a word clicked, which shows until it is clicked again; the words shown are forgotten when
   memorizing ends or the view changes. The voice pointer follows over the hidden words as over the shown
-  ones. Saved in the settings.
+  ones. Saved in the settings. The flashlight (the torch left of the lines button, shown only while memorizing) fades in the words under
+  the mouse and, on the desktop, the words the voice pointer has heard recited: a word lights once you have
+  gone on to the next word, or stopped after it (by Locked reports' plan evidence: the next word begun, in a
+  run of reports a word apart at most; or its last letter heard, then the voice gone for a moment), once the
+  pointer is on it or past it, never a word not yet recited or only begun; reaching ±1 or ±2 words (the
+  voice's only behind its word, over the words recited in a row up to it: never a word skipped).
 - **Search**: suggestions under the search box (shortcuts such as `2:255`,
   `juz 30`, `page 3`, `kahf 10`, and matching verses), and a results view with
   highlighted matches and paging.
@@ -99,12 +112,13 @@ another. `QURAN_EG_LISTEN=1` starts listening when the app opens, and
 `QURAN_EG_VOICE_PORT` picks another port than 8765 (for tests with a stand-in).
 
 Settings › Voice pointer › Listen with picks the model the listener runs: its own `model/` (the default) or a
-folder of its `models/` (`models/<name>/` with `model.bpk`, `config.json`, `norm.json` and a `README.txt` whose
-first line names it), each shown by that name and the next lines on hover. A listener this app started starts
+folder of its `models/` (`models/<name>/` with `model.bpk`, `config.json`, `norm.json`, or a banded model's
+`model.qvw` and `banded.json`, and a `README.txt` whose first line names it), each shown by that name and the next
+lines on hover. A listener this app started starts
 again at once with the model chosen (`qv listen --run models/<name>`); one started elsewhere keeps its own, and
 the choice applies when Listen starts one.
 
-**Replay** (the triangle left of Record) plays the newest recording through the speakers while the installed
+**Replay** (the triangle left of Record; it shows only once this session has recorded) plays the session's recording through the speakers while the installed
 listener hears the same file at its real pace (`qv listen --file <wav> --cue` on a spare port, its output in
 `replay.log`), so the pointer follows it as it follows you; the view goes to where the recording started.
 Live listening stops meanwhile and comes back after. The listener holds the file until the app says when its
@@ -250,6 +264,9 @@ too. The banner's frame and names are two ligature fonts from QUL, the Quranic
 Universal Library (`static-cdn.tarteel.ai`); QUL lists no licence for them, so they
 are fetched at run time, not bundled, and until they are there the banner is a
 plain framed line with the same content.
+
+The app icon (`packaging/quran-eg.png`) is Quran.com's app logo, from
+`quran/quran.com-frontend-next` (`public/images/quran-app-logo.png`), scaled to 256 px.
 
 ## Decisions
 

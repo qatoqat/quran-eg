@@ -183,7 +183,7 @@ fn a_listener_that_plans_sends_its_plans_and_the_voice_level_when_asked() {
         assert!(all.iter().all(|u| u.heard.plan.is_some() == (u.heard.state == "Locked")), "{cadence:?}");
         // The letter held: a plan that creeps across it in the hold's time, its seq grown with the place heard.
         let held = of(&all, moment(&on, Moment::Held))[0].heard.plan.clone().unwrap();
-        assert!(held.hold.is_some_and(|(a, b)| a == 0.0 && b > 2.0) && held.knots.len() == 1 && held.now + held.knots[0].1 <= held.ev_end + 1e-4, "{held:?}");
+        assert!(held.hold.is_some_and(|(a, b)| a == 0.0 && b > 2.0) && held.knots.len() == 1 && held.now + held.knots[0].1 <= held.evidenced() + 1e-4, "{held:?}");
         let seqs: Vec<u32> = all.iter().filter_map(|u| u.heard.plan.as_ref().map(|p| p.seq)).collect();
         assert!(seqs.windows(2).all(|w| w[1] >= w[0]) && seqs.last() > seqs.first(), "{seqs:?}");
     }

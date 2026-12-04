@@ -11,9 +11,12 @@
 //! - `web` (web build only): the address bar, history and tab title.
 //! - `recorder`, `voice` (desktop only): recording the recitation, and the voice pointer that follows it.
 //! - `offline` (desktop only): the copy of the API's answers kept for reading offline.
+//! - `dev` (desktop only): hooks for measuring the app from outside.
 
 mod app;
 mod arabic;
+#[cfg(not(target_arch = "wasm32"))]
+mod dev;
 mod fonts;
 mod glyphs;
 mod header;
@@ -43,6 +46,12 @@ mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // Page sheets (MBs each, made on worker threads) go back to the OS when freed:
+    // glibc's adaptive threshold would otherwise keep ~40 MB of them in its arenas.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+    }
     let viewport = egui::ViewportBuilder::default()
         .with_title("The Noble Quran")
         .with_app_id("quran-eg")

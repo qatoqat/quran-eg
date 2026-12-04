@@ -342,3 +342,125 @@ fn memorizing_hides_the_ayahs_words_in_their_places_and_lays_out_nothing_again()
     assert_eq!((boxes(&back, em), meanings(&back)), ((all, opaque), notes));
     assert_eq!(bench.layout(), before);
 }
+
+#[test]
+fn the_flashlight_shows_the_words_under_the_mouse_and_the_voice_a_moment() {
+    let mut bench = Bench::new(sixty_verses());
+    bench.reader.scroll = 700.0;
+    bench.frames(8);
+    let em = bench.reader.metrics_now(&bench.settings, &bench.colors).em;
+    let (_, opaque) = boxes(&bench.frame(Vec::new()), em);
+    let before = bench.layout();
+    bench.settings.hifz = true;
+    bench.frames(20);
+    let (count, _) = boxes(&bench.frame(Vec::new()), em);
+    let lit = |bench: &mut Bench| boxes(&bench.frame(Vec::new()), em);
+    let words = bench.reader.words.clone();
+    let line = |w: &super::Slot, k: u16| words.iter().find(|x| x.0 == (w.0.0, w.0.1, k) && (x.1.top() - w.1.top()).abs() < 1.0).copied();
+    let word = *words.iter().find(|w| w.0.1 > 0 && w.0.2 == 2 && w.1.top() > 100.0 && line(w, 3).is_some()).expect("a word in view");
+    let away = egui::Event::PointerMoved(Pos2::new(3.0, 400.0));
+
+    // Off: the mouse over a word shows nothing (memorizing as ever).
+    bench.frame(vec![egui::Event::PointerMoved(word.1.center())]);
+    bench.frames(10);
+    let out = bench.frame(Vec::new());
+    assert!(boxes(&out, em).0 == count && !wants_frame(&out));
+
+    // On: the word fades in over LIGHT_IN (frames of 1/60 s), and is whole and at rest after it.
+    bench.settings.hifz_light = true;
+    bench.frames(4);
+    let (n, faintest) = lit(&mut bench);
+    assert!(n == count + 1 && faintest < opaque && faintest > 0, "{n} of {count}, at {faintest}");
+    bench.frames(10);
+    let out = bench.frame(Vec::new());
+    assert!(boxes(&out, em) == (count + 1, opaque) && !wants_frame(&out), "{:?}", boxes(&out, em));
+    // The mouse gone: still there a moment, fading, then gone over LIGHT_OUT, and at rest.
+    bench.frame(vec![away.clone()]);
+    bench.frames(18);
+    let (n, faintest) = lit(&mut bench);
+    assert!(n == count + 1 && faintest < opaque, "{n} of {count}, at {faintest}");
+    bench.frames(20);
+    let out = bench.frame(Vec::new());
+    assert!(boxes(&out, em).0 == count && !wants_frame(&out));
+
+    // Reaching a word either side: its neighbours on the line show fainter.
+    bench.settings.light_reach = 1;
+    bench.frame(vec![egui::Event::PointerMoved(word.1.center())]);
+    bench.frames(15);
+    let (n, faintest) = lit(&mut bench);
+    assert!(n == count + 3 && faintest < opaque, "{n} of {count}, at {faintest}");
+    // A word clicked stays shown once the light has gone on.
+    bench.settings.light_reach = 0;
+    bench.click(word.1.center());
+    bench.frame(vec![away.clone()]);
+    bench.frames(40);
+    assert_eq!(lit(&mut bench).0, count + 1);
+
+    // The voice pointer: its word and (reaching one) the one behind it, not the one ahead; it moves on, and the light
+    // follows it, the word left fading out.
+    bench.settings.light_reach = 1;
+    let other = *words.iter().find(|w| w.0.1 > 0 && w.0.1 != word.0.1 && w.0.2 == 3 && w.1.top() > 100.0 && line(w, 5).is_some()).unwrap();
+    assert!(bench.reader.voice_light(Some((other.0, 1.0, 0))) && !bench.reader.voice_light(Some((other.0, 0.999, 0))));
+    bench.frames(15);
+    assert_eq!(lit(&mut bench).0, count + 2, "no word recited in a row before it: none behind it");
+    assert!(bench.reader.voice_light(Some((other.0, 1.0, 2))));
+    bench.frames(15);
+    assert_eq!(lit(&mut bench).0, count + 3);
+    assert!(bench.reader.voice_light(Some(((other.0.0, other.0.1, 4), 1.0, 3))));
+    bench.frames(40);
+    assert_eq!(lit(&mut bench).0, count + 3, "words 3 (half) and 4 lit, 2 out");
+    assert!(bench.reader.voice_light(None));
+    bench.frames(40);
+    let out = bench.frame(Vec::new());
+    assert!(boxes(&out, em).0 == count + 1 && !wants_frame(&out));
+    assert_eq!(bench.layout(), before, "the light lays out nothing");
+}
+
+#[test]
+fn the_flashlight_reaches_over_an_ayahs_end_to_the_next_ayahs_word() {
+    // Page 3 as fifteen lines: 2:1 and 2:2 on the first (2:1's end between them), then an ayah to a line.
+    let verses = [verse("2:1", 3, 1), verse("2:2", 3, 1)].into_iter().chain((3..=16).map(|n| verse(&format!("2:{n}"), 3, n as u16 - 1))).collect();
+    let mut bench = Bench::new(verses);
+    (bench.settings.hifz, bench.settings.hifz_light, bench.settings.light_reach) = (true, true, 1);
+    bench.frames(20);
+    let words = bench.reader.words.clone();
+    let index = |loc| words.iter().position(|w| w.0 == loc).unwrap();
+    let (end, next) = (index((2, 1, 1)), index((2, 2, 1)));
+    // The ayah's end is drawn between them (a gap) but is no word of the map.
+    assert!(next == end + 1 && words[end].1.left() - words[next].1.right() > 1.0, "{:?} {:?}", words[end], words[next]);
+    bench.frame(vec![egui::Event::PointerMoved(words[end].1.center())]);
+    bench.frames(15);
+    let lit = |bench: &Bench, loc| bench.reader.veil.lit(loc);
+    assert!(lit(&bench, (2, 1, 1)) == 1.0 && lit(&bench, (2, 2, 1)) == 0.5 && lit(&bench, (2, 2, 2)) == 0.0);
+}
+
+#[test]
+fn the_flashlight_holds_while_the_page_scrolls_under_a_resting_mouse() {
+    let mut bench = Bench::new(sixty_verses());
+    bench.reader.scroll = 700.0;
+    (bench.settings.hifz, bench.settings.hifz_light) = (true, true);
+    bench.frames(20);
+    let lit = |bench: &Bench, loc| bench.reader.veil.lit(loc);
+    // The mouse resting on a word, the page scrolls a line up under it (as the voice pointer's auto-scroll or the
+    // keys scroll it): the word coming under it stays dark.
+    let third = *bench.reader.words.iter().find(|w| w.0.1 > 0 && w.0.2 == 3 && w.1.top() > 200.0).expect("a word in view");
+    bench.frame(vec![egui::Event::PointerMoved(third.1.center())]);
+    bench.frames(40);
+    assert_eq!(lit(&bench, third.0), 1.0);
+    let next = bench.reader.words.iter().map(|w| w.1.top()).filter(|top| *top > third.1.top() + 1.0).fold(f32::INFINITY, f32::min);
+    let pitch = next - third.1.top();
+    for _ in 0..10 {
+        bench.reader.scroll += pitch / 10.0;
+        bench.frame(Vec::new());
+    }
+    bench.frames(40);
+    let p = third.1.center();
+    let gap = |w: &&super::Slot| (w.1.left() - p.x).max(p.x - w.1.right()).max(0.0);
+    let below = *bench.reader.words.iter().filter(|w| w.1.y_range().contains(p.y)).min_by(|a, b| gap(a).total_cmp(&gap(b))).expect("a line under the mouse");
+    assert_ne!(below.0.1, third.0.1);
+    assert!(lit(&bench, below.0) == 0.0 && lit(&bench, third.0) == 1.0, "{:?}", below.0);
+    // It moves: the word under it.
+    bench.frame(vec![egui::Event::PointerMoved(below.1.center())]);
+    bench.frames(40);
+    assert!(lit(&bench, below.0) == 1.0 && lit(&bench, third.0) == 0.0);
+}

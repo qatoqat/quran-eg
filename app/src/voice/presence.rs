@@ -16,7 +16,7 @@ const MIN_RANGE: f32 = 12.0;
 /// The voice is present while a level of the last `CARRY` s stood `THR` of the way from the floor to the reader's
 /// level: a consonant at the floor is carried, a pause is not.
 const THR: f32 = 0.35;
-const CARRY: f64 = 0.2;
+pub(super) const CARRY: f64 = 0.2;
 /// Loud levels in a row that bring an absent voice back, and seconds of them that end a silence.
 const RETURN: u32 = 2;
 const BLIP: f64 = 0.07;
