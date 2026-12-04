@@ -4,7 +4,7 @@
 use egui::{Pos2, RawInput, Rect, vec2};
 use quran_core::api::{Client, Pagination, Verse, VersesResponse};
 use quran_core::feed::{Feed, VerseSource};
-use quran_core::mushaf_layout::Item;
+use quran_core::mushaf_layout::{Item, LineAlign};
 use quran_core::parse::VerseSpan;
 use quran_core::settings::Settings;
 use quran_core::view::{View, WordRef};
@@ -138,9 +138,9 @@ fn every_word_gets_a_place_on_its_line_even_without_any_font() {
     }
     let metrics = bench.reader.metrics_now(&bench.settings, &bench.colors);
     let line_width = metrics.line_width;
-    let (mut fitting, mut squeezed) = (0, 0);
+    let (mut fitting, mut squeezed, mut packed) = (0, 0, 0);
     for row in placed.rows.iter().filter(|r| r.is_text()) {
-        let Item::Line { cells, .. } = &block.page.items[row.item] else { panic!("a line") };
+        let Item::Line { cells, align, .. } = &block.page.items[row.item] else { panic!("a line") };
         let words = row.words();
         assert_eq!(words.len(), cells.len(), "line {}", row.item);
         let needs: f32 = words.iter().map(|w| w.width).sum::<f32>() + (words.len() - 1) as f32 * metrics.word_gap;
@@ -154,7 +154,10 @@ fn every_word_gets_a_place_on_its_line_even_without_any_font() {
             assert!((0.0..=line_width).contains(&middle), "line {}: {middle}", row.item);
             assert!(i == 0 || middle < words[i - 1].x + words[i - 1].width / 2.0);
         }
-        if needs <= line_width {
+        if *align != LineAlign::Justify {
+            // Fewer words than the mushaf prints there (these made-up verses' first and last line): packed.
+            packed += 1;
+        } else if needs <= line_width {
             // A full line that fits runs edge to edge, its words apart.
             fitting += 1;
             assert!((words[0].x + words[0].width - line_width).abs() < 0.01);
@@ -165,7 +168,7 @@ fn every_word_gets_a_place_on_its_line_even_without_any_font() {
             squeezed += 1;
         }
     }
-    assert!(fitting > 0 && fitting + squeezed == 15, "{fitting} + {squeezed}");
+    assert!(fitting > 0 && fitting + squeezed + packed == 15, "{fitting} + {squeezed} + {packed}");
     // Nothing was measured with real glyphs, so nothing claims to know the widest line.
     assert!(placed.natural.is_none() && bench.reader.widest().is_none());
     assert_eq!(bench.fonts.loaded_pages(), 0);

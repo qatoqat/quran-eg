@@ -10,6 +10,7 @@ use crate::api::{Verse, Word};
 
 use crate::glyph;
 use crate::integrity;
+use crate::reference;
 
 /// One drawable word (or ayah-end marker) with everything the renderer needs.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -82,12 +83,9 @@ pub struct Layout {
     pub pages: Vec<Rc<PageBlock>>,
 }
 
-/// Whether the shown words may start/end in the middle of a mushaf line
-/// (verse-range views), so the first/last line must not be justified.
+/// What of the mushaf a layout shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Trim {
-    pub start: bool,
-    pub end: bool,
     /// Show only the words printed on this mushaf page (the page view): a verse
     /// that runs over a page turn then shows just its part on this page.
     pub page: Option<u16>,
@@ -359,43 +357,36 @@ pub fn build_layout(verses: &[Verse], trim: Trim) -> Layout {
         }
     }
 
-    apply_trim(&mut pages, trim);
+    pack_cut_lines(&mut pages);
     Layout { pages: pages.into_iter().map(Rc::new).collect() }
 }
 
-/// Un-justify the first/last line when the view may cut through them.
-fn apply_trim(pages: &mut [PageBlock], trim: Trim) {
-    let mut lines = pages.iter_mut().flat_map(|p| p.items.iter_mut()).filter_map(|i| match i {
-        Item::Line { align, .. } => Some(align),
-        _ => None,
-    });
-    let first = lines.next();
-    let last = lines.last();
-    let set = |a: &mut LineAlign, partial: LineAlign| {
-        *a = match (*a, partial) {
-            (LineAlign::Center, _) => LineAlign::Center,
-            (LineAlign::Start, LineAlign::End) | (LineAlign::End, LineAlign::Start) => LineAlign::Center,
-            _ => partial,
+/// The first and last line shown are packed where they have fewer words than
+/// the mushaf prints there (a view that starts or ends inside a line, as juz 11
+/// does): the first one at its end, the left, where its words are printed; the
+/// last one at its start; a single such line in the middle.
+fn pack_cut_lines(pages: &mut [PageBlock]) {
+    let mut lines: Vec<(&mut LineAlign, bool)> = pages
+        .iter_mut()
+        .flat_map(|p| p.items.iter_mut())
+        .filter_map(|i| match i {
+            Item::Line { line, cells, align } => {
+                let printed = cells.first().and_then(|c| reference::words_on_line(c.page?, *line));
+                Some((align, printed.is_some_and(|n| cells.len() < n)))
+            }
+            _ => None,
+        })
+        .collect();
+    let last = lines.len().saturating_sub(1);
+    for (i, (align, cut)) in lines.iter_mut().enumerate() {
+        if !*cut || **align == LineAlign::Center || (i != 0 && i != last) {
+            continue;
+        }
+        **align = match (i == 0, i == last) {
+            (true, true) => LineAlign::Center,
+            (true, false) => LineAlign::End,
+            _ => LineAlign::Start,
         };
-    };
-    match (first, last) {
-        (Some(f), Some(l)) => {
-            if trim.start {
-                set(f, LineAlign::End);
-            }
-            if trim.end {
-                set(l, LineAlign::Start);
-            }
-        }
-        (Some(only), None) => {
-            if trim.start {
-                set(only, LineAlign::End);
-            }
-            if trim.end {
-                set(only, LineAlign::Start);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -562,13 +553,13 @@ mod tests {
         // A verse listed before the page turn, printed after it, then a verse running on to the next page.
         let before = verse("83:34", &[(589, 1), (589, 1)]);
         let across = verse("83:35", &[(589, 1), (589, 2), (590, 1)]);
-        let page = Trim { page: Some(589), ..Trim::default() };
+        let page = Trim { page: Some(589) };
         let l = build_layout(&[before.clone(), across.clone()], page);
         assert_eq!(l.pages.len(), 1);
         assert_eq!(kinds(&l.pages[0]), ["L1x3", "L2x1"]);
         assert_eq!(l.pages[0].verse_keys, ["83:34", "83:35"]);
         // On the next page the second verse's anchor is on its first word shown there.
-        let next = build_layout(&[before, across], Trim { page: Some(590), ..Trim::default() });
+        let next = build_layout(&[before, across], Trim { page: Some(590) });
         assert_eq!(kinds(&next.pages[0]), ["L1x1"]);
         let Item::Line { cells, .. } = &next.pages[0].items[0] else { panic!() };
         assert!(cells[0].anchor.is_some());
@@ -587,19 +578,23 @@ mod tests {
     }
 
     #[test]
-    fn alignment_centered_and_trimmed() {
+    fn lines_cut_by_the_view_are_packed() {
         let l = build_layout(&[verse("1:2", &[(1, 3), (1, 3)])], Trim::default());
         assert!(matches!(l.pages[0].items[0], Item::Line { align: LineAlign::Center, .. }));
-        let vs = vec![verse("2:255", &[(42, 4), (42, 5), (42, 9)]), verse("2:256", &[(42, 9), (42, 10)])];
-        let l = build_layout(&vs, Trim { start: true, end: true, page: None });
-        let aligns: Vec<LineAlign> = l.pages[0]
-            .items
-            .iter()
-            .filter_map(|i| if let Item::Line { align, .. } = i { Some(*align) } else { None })
-            .collect();
-        assert_eq!(aligns, [LineAlign::End, LineAlign::Justify, LineAlign::Justify, LineAlign::Start]);
-        let l = build_layout(&[verse("2:3", &[(2, 8), (2, 8)])], Trim { start: true, end: true, page: None });
-        assert!(matches!(l.pages[0].items[0], Item::Line { align: LineAlign::Center, .. }));
+        let aligns = |vs: &[Verse]| -> Vec<LineAlign> {
+            let l = build_layout(vs, Trim::default());
+            l.pages.iter().flat_map(|p| &p.items).filter_map(|i| if let Item::Line { align, .. } = i { Some(*align) } else { None }).collect()
+        };
+        // Fewer words than printed on the first and last line: packed to the line's end and start.
+        let vs = [verse("2:255", &[(42, 4), (42, 5), (42, 9)]), verse("2:256", &[(42, 9), (42, 10)])];
+        assert_eq!(aligns(&vs), [LineAlign::End, LineAlign::Justify, LineAlign::Justify, LineAlign::Start]);
+        // A first line with all its printed words is a full line.
+        let full = reference::words_on_line(42, 1).unwrap();
+        let mut slots = vec![(42, 1); full];
+        slots.push((42, 2));
+        assert_eq!(aligns(&[verse("2:253", &slots)]), [LineAlign::Justify, LineAlign::Start]);
+        // A single line cut on both sides: centred.
+        assert_eq!(aligns(&[verse("2:20", &[(3, 5), (3, 5)])]), [LineAlign::Center]);
         assert!(is_centered_line(604, 15) && !is_centered_line(604, 1) && is_centered_line(2, 1));
     }
 
