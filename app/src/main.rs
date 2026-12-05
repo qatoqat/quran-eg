@@ -59,11 +59,13 @@ fn main() -> eframe::Result {
         .with_inner_size([1100.0, 860.0])
         .with_min_inner_size([420.0, 320.0])
         .with_icon(icon());
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // (The system's fonts come in through `SystemFonts`, made when first needed.)
+    let options = eframe::NativeOptions { viewport, system_font_fallback: false, ..Default::default() };
     eframe::run_native(
         "quran-eg",
         options,
         Box::new(|cc| {
+            cc.egui_ctx.add_font_provider(std::sync::Arc::new(SystemFonts::default()));
             // A wheel notch scrolls 120 points, as in a browser (quran-dx); egui's native default is 40.
             cc.egui_ctx.options_mut(|o| o.input_options.line_scroll_speed = 120.0);
             Ok(Box::new(app::App::new(cc)))
@@ -101,6 +103,20 @@ fn shrink(icon: &egui::IconData, by: u32) -> egui::IconData {
         }
     }
     egui::IconData { rgba, width, height }
+}
+
+/// The system's fonts, for letters the built-in ones lack: eframe's provider, made on the first such letter. It lists
+/// every installed font when made (2 MB, and 5 MB of font files mapped), which most sessions, all of whose text the
+/// built-in fonts draw, never need. The first such letter waits for the listing (once, a fraction of a second).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct SystemFonts(std::sync::OnceLock<egui_system_font_provider::SystemFontProvider>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl egui::epaint::text::FontProvider for SystemFonts {
+    fn font_for(&self, request: &egui::epaint::text::FallbackRequest<'_>) -> Option<egui::epaint::text::FontInsert> {
+        self.0.get_or_init(egui_system_font_provider::SystemFontProvider::new).font_for(request)
+    }
 }
 
 /// The web build: the app runs in the page's canvas (see `web/index.html`).
