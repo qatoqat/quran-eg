@@ -33,7 +33,11 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   mushaf glyphs (tajweed colours in the theme's palette with the V4 fonts; plain
   text until its page font is there), at half the reader's Arabic text size, on one
   line that fades out at its left end when it is too long for the tile, and the
-  surah and ayah the juz starts at. A tile opens its juz.
+  surah and ayah the juz starts at. A tile opens its juz. Both lists read right to
+  left: the first tile of a row, its number badge and the group headings are at the
+  right.
+- **Scroll bar bubble**: while the reader scrolls, a pill by the scroll bar's thumb,
+  styled like the header's chosen Surah | Juz | Page segment, gives the page number.
 - **Word by word**: the English meaning and/or the transliteration under each word,
   or in a tooltip on hover.
 - **Verse translations** under each page (optional), with footnotes and a copy

@@ -684,22 +684,13 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
 }
 
 #[test]
-fn while_scrolling_a_bubble_by_the_scroll_bar_says_where_the_view_is() {
+fn while_scrolling_a_bubble_by_the_scroll_bar_says_the_page() {
     use super::chrome::{Bubble, where_text};
     use quran_core::view::Position;
-    let chapter: quran_core::api::Chapter = serde_json::from_value(json!({
-        "id": 2, "revelation_place": "madinah", "revelation_order": 87, "bismillah_pre": true,
-        "name_simple": "Al-Baqarah", "name_complex": "Al-Baqarah", "name_arabic": "البقرة",
-        "verses_count": 286, "translated_name": { "name": "The Cow" }
-    }))
-    .unwrap();
-    let juz = |n: u8, range: &str| -> quran_core::api::Juz {
-        serde_json::from_value(json!({ "id": n, "juz_number": n, "verse_mapping": { "2": range } })).unwrap()
-    };
     let at = Position { at: WordRef { chapter: 2, verse: 150, word: 3 }, page: 23, top: false };
-    assert_eq!(where_text(&at, &[chapter], &[juz(1, "1-141"), juz(2, "142-252")]), "Page 23 · Al-Baqarah · Juz 2");
-    // What is not known yet is left out (the surah by its number).
-    assert_eq!(where_text(&Position { page: 0, ..at }, &[], &[]), "Surah 2");
+    assert_eq!(where_text(&at).as_deref(), Some("23"));
+    // Nothing while the page is not known.
+    assert_eq!(where_text(&Position { page: 0, ..at }), None);
 
     // Fading in as the scrolling starts, whole while it goes on, gone a moment after it stops.
     let (since, moved) = (10.0, 12.0);
@@ -717,7 +708,8 @@ fn while_scrolling_a_bubble_by_the_scroll_bar_says_where_the_view_is() {
     bench.frames(3);
     let bubble = |out: &egui::FullOutput| {
         out.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text().starts_with("Page ") => Some(t.pos),
+            // The page number, by the scroll bar (the pages' own number pills are in the column).
+            egui::Shape::Text(t) if t.pos.x > 800.0 && !t.galley.text().is_empty() && t.galley.text().chars().all(|c| c.is_ascii_digit()) => Some(t.pos),
             _ => None,
         })
     };

@@ -60,6 +60,11 @@ impl Pill {
     }
 }
 
+/// Font size and padding of a toggle's segment (the header's Surah | Juz | Page), for pills drawn by hand like it.
+pub fn segment_metrics() -> (f32, Vec2) {
+    Pill::Segment { on: true }.metrics()
+}
+
 /// A rounded button sized to its text.
 pub fn pill(ui: &mut Ui, colors: &Colors, text: &str, style: Pill) -> Response {
     arrow_pill(ui, colors, text, style, Arrow::None)

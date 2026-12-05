@@ -70,8 +70,8 @@ fn status(ui: &mut Ui, env: &Env<'_>, loading: bool, error: Option<&str>, what: 
     retry
 }
 
-/// Cards in rows of equal columns; `card` paints one into its rectangle and
-/// says how tall each one is.
+/// Cards in rows of equal columns, right to left as the mushaf reads; `card` paints one into its
+/// rectangle and `height` says how tall each one is.
 fn grid(ui: &mut Ui, count: usize, height: impl Fn(usize) -> f32, mut card: impl FnMut(&mut Ui, usize, Rect)) {
     let width = ui.available_width();
     let columns = (((width + GAP) / (CARD_MIN + GAP)).floor() as usize).max(1);
@@ -82,8 +82,8 @@ fn grid(ui: &mut Ui, count: usize, height: impl Fn(usize) -> f32, mut card: impl
         let (rect, _) = ui.allocate_exact_size(vec2(width, tallest), Sense::hover());
         if ui.is_rect_visible(rect) {
             for (slot, i) in items.enumerate() {
-                let left = rect.left() + slot as f32 * (card_width + GAP);
-                card(ui, i, Rect::from_min_size(pos2(left, rect.top()), vec2(card_width, tallest)));
+                let right = rect.right() - slot as f32 * (card_width + GAP);
+                card(ui, i, Rect::from_min_size(pos2(right - card_width, rect.top()), vec2(card_width, tallest)));
             }
         }
         ui.add_space(GAP);
@@ -184,10 +184,12 @@ impl Lists {
     }
 }
 
-/// A group's title, small and capitalised like the search results' groups.
+/// A group's title, small and capitalised like the search results' groups, at the right like the cards' first column.
 fn heading(ui: &mut Ui, env: &Env<'_>, title: &str) {
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(title.to_uppercase()).size(12.0).color(env.colors.muted));
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(egui::RichText::new(title.to_uppercase()).size(12.0).color(env.colors.muted));
+    });
     ui.add_space(8.0);
 }
 
@@ -214,20 +216,26 @@ fn surah_groups<'a>(env: &Env<'_>, shown: &[&'a Chapter]) -> Vec<(Option<String>
         .collect()
 }
 
-/// number | name ... Arabic name, with the translated name and verse count on a second line.
+/// A tile's number in its badge, at the top right (the lists read right to left); returns the badge.
+fn number_badge(ui: &Ui, env: &Env<'_>, rect: Rect, number: u16) -> Rect {
+    let badge = Rect::from_min_size(pos2(rect.right() - 16.0 - 38.0, rect.top() + 12.0), vec2(38.0, 38.0));
+    ui.painter().rect_filled(badge, CornerRadius::same(8), env.colors.accent_tint());
+    kit::centered_text(ui, badge.center(), &number.to_string(), 14.4, env.colors.accent);
+    badge
+}
+
+/// Arabic name ... name | number, right to left, with the translated name and verse count under the name.
 fn surah_card(ui: &Ui, env: &Env<'_>, rect: Rect, chapter: &Chapter, names: Option<&Names>, hot: bool) {
     let colors = env.colors;
     card_frame(ui, env, rect, hot);
-    let badge = Rect::from_min_size(rect.left_top() + vec2(16.0, 12.0), vec2(38.0, 38.0));
-    ui.painter().rect_filled(badge, CornerRadius::same(8), colors.accent_tint());
-    kit::centered_text(ui, badge.center(), &chapter.id.to_string(), 14.4, colors.accent);
-    let mut right = rect.right() - 16.0;
+    let badge = number_badge(ui, env, rect, chapter.id);
+    let mut left = rect.left() + 16.0;
     if let Some(names) = names
         && let Some(sprite) = names.sprites.get(&u64::from(chapter.id))
     {
         let mut mesh = Mesh::with_texture(names.texture.id());
         let baseline = rect.center().y + NAME_SIZE * 0.3;
-        let mut pen = right;
+        let mut pen = left + sprite.advance * NAME_SIZE;
         for part in &sprite.parts {
             pen -= part.advance * NAME_SIZE;
             let min = pos2(pen + part.left * NAME_SIZE, baseline - part.top * NAME_SIZE);
@@ -235,20 +243,21 @@ fn surah_card(ui: &Ui, env: &Env<'_>, rect: Rect, chapter: &Chapter, names: Opti
             mesh.add_rect_with_uv(image, Rect::from_min_max(pos2(part.uv[0], part.uv[1]), pos2(part.uv[2], part.uv[3])), colors.fg);
         }
         ui.painter().add(Shape::mesh(mesh));
-        right -= sprite.advance * NAME_SIZE + 10.0;
+        left += sprite.advance * NAME_SIZE + 10.0;
     }
-    let left = badge.right() + 12.8;
+    let right = badge.left() - 12.8;
     let room = (right - left).max(40.0);
     let name = ui.painter().layout(chapter.name_simple.clone(), FontId::proportional(15.5), colors.fg, room);
     let meta = format!("{} · {} verses", chapter.translated_name.name, chapter.verses_count);
     let meta = ui.painter().layout(meta, FontId::proportional(12.8), colors.muted, room);
     let top = rect.center().y - (name.size().y + meta.size().y + 2.0) / 2.0;
     let meta_top = top + name.size().y + 2.0;
-    ui.painter().galley(pos2(left, top), name, colors.fg);
-    ui.painter().galley(pos2(left, meta_top), meta, colors.muted);
+    ui.painter().galley(pos2(right - name.size().x, top), name, colors.fg);
+    ui.painter().galley(pos2(right - meta.size().x, meta_top), meta, colors.muted);
 }
 
-const JUZ_TITLE: f32 = 44.0;
+/// Height of a juz tile's title row: its number badge (as on the surah tiles) and a little room below.
+const JUZ_TITLE: f32 = 56.0;
 const JUZ_ROW: f32 = 26.0;
 /// Height of the first verse's line, in verse-text sizes: a mushaf line's glyphs (their ink reaches about 1.25 em
 /// above the baseline and 0.5 below) with a little room.
@@ -282,8 +291,8 @@ impl Lists {
     }
 }
 
-/// A juz tile: its number, its first verse at `size` points, and the surah and ayah it starts at.
-/// The whole tile opens the juz.
+/// A juz tile, right to left: its number in a badge and "Juz N", its first verse at `size` points, and the surah
+/// and ayah it starts at. The whole tile opens the juz.
 fn juz_card(ui: &mut Ui, env: &Env<'_>, starts: &JuzStarts, rect: Rect, juz: &Juz, size: f32) -> Option<Location> {
     let colors = env.colors;
     let response = ui.interact(rect, ui.scope_id().with(("juz", juz.juz_number)), Sense::click());
@@ -291,8 +300,9 @@ fn juz_card(ui: &mut Ui, env: &Env<'_>, starts: &JuzStarts, rect: Rect, juz: &Ju
     let ink = if response.hovered() { colors.accent } else { colors.fg };
     let inner = rect.shrink2(vec2(16.0, 0.0));
     let title = Rect::from_min_size(inner.left_top(), vec2(inner.width(), JUZ_TITLE));
+    let badge = number_badge(ui, env, rect, u16::from(juz.juz_number));
     let text = ui.painter().layout_no_wrap(format!("Juz {}", juz.juz_number), FontId::proportional(17.0), ink);
-    ui.painter().galley(pos2(title.left(), title.center().y - text.size().y / 2.0 + 2.0), text, ink);
+    ui.painter().galley(pos2(badge.left() - 12.8 - text.size().x, badge.center().y - text.size().y / 2.0), text, ink);
     let verse = Rect::from_min_size(pos2(inner.left(), title.bottom()), vec2(inner.width(), size * JUZ_VERSE_LINE - 4.0));
     starts.paint(ui, juz.juz_number, verse, size, colors.fg);
     if let Some((chapter, ayah)) = quran_core::lists::juz_start(juz) {
@@ -300,8 +310,8 @@ fn juz_card(ui: &mut Ui, env: &Env<'_>, starts: &JuzStarts, rect: Rect, juz: &Ju
         let name = find_chapter(env.chapters, chapter).map_or(format!("Surah {chapter}"), |c| c.name_simple.clone());
         let name = ui.painter().layout_no_wrap(format!("{chapter}. {name}"), FontId::proportional(15.0), Color32::PLACEHOLDER);
         let ayah = ui.painter().layout_no_wrap(format!("Ayah {ayah}"), FontId::proportional(13.6), Color32::PLACEHOLDER);
-        ui.painter().galley(pos2(row.left(), row.center().y - name.size().y / 2.0), name, colors.fg);
-        ui.painter().galley(pos2(row.right() - ayah.size().x, row.center().y - ayah.size().y / 2.0), ayah, colors.muted);
+        ui.painter().galley(pos2(row.right() - name.size().x, row.center().y - name.size().y / 2.0), name, colors.fg);
+        ui.painter().galley(pos2(row.left(), row.center().y - ayah.size().y / 2.0), ayah, colors.muted);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked().then(|| View::Juz(juz.juz_number).at(None))
 }

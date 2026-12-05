@@ -2,9 +2,8 @@
 //! fonts), previous/next navigation, and the loading state below them.
 
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Id, LayerId, Layout, Order, Rect, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
-use quran_core::api::{Chapter, Juz};
 use quran_core::fonts::FontSet;
-use quran_core::lists::{find_chapter, juz_of};
+use quran_core::lists::find_chapter;
 use quran_core::reference;
 use quran_core::util::short_list;
 use quran_core::view::{Location, Neighbours, Position, View};
@@ -27,8 +26,8 @@ pub struct Bubble {
     /// When this bout of scrolling started, and when the view last moved.
     since: f64,
     moved: f64,
-    /// What it says, and for which place.
-    text: Option<(Position, String)>,
+    /// What it says (nothing while the page is not known), and for which place.
+    text: Option<(Position, Option<String>)>,
 }
 
 impl Default for Bubble {
@@ -47,15 +46,9 @@ impl Bubble {
     }
 }
 
-/// "Page 23 · Al-Baqarah · Juz 2": what the window's title says of a place, in a line.
-pub fn where_text(at: &Position, chapters: &[Chapter], juzs: &[Juz]) -> String {
-    let mut parts = Vec::new();
-    if at.page > 0 {
-        parts.push(format!("Page {}", at.page));
-    }
-    parts.push(find_chapter(chapters, at.at.chapter).map_or_else(|| format!("Surah {}", at.at.chapter), |c| c.name_simple.clone()));
-    parts.extend(juz_of(juzs, at.at.chapter, at.at.verse).map(|j| format!("Juz {j}")));
-    parts.join(" · ")
+/// "23": the page a place is on, as the bubble says it; nothing while the page is not known.
+pub fn where_text(at: &Position) -> Option<String> {
+    (at.page > 0).then(|| at.page.to_string())
 }
 
 /// A child `Ui` for a column of widgets starting at `top`, clipped to `area`.
@@ -208,21 +201,23 @@ impl Reader {
         let next = if now - bubble.moved < BUBBLE_STAY { BUBBLE_STAY - (now - bubble.moved) } else { 0.0 };
         ctx.request_repaint_after_secs(if opacity < 1.0 { 0.0 } else { next as f32 });
         if bubble.text.as_ref().is_none_or(|(p, _)| *p != at) {
-            bubble.text = Some((at, where_text(&at, env.chapters, env.juzs)));
+            bubble.text = Some((at, where_text(&at)));
         }
-        let Some((_, text)) = &bubble.text else { return };
+        let Some((_, Some(text))) = &bubble.text else { return };
+        // A pill like the header's chosen Surah | Juz | Page segment: its font, its padding, the accent.
         let colors = env.colors;
+        let (font, pad) = kit::segment_metrics();
         let mut painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("reader-where")));
         painter.set_opacity(opacity);
-        let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(14.0), colors.fg);
-        let size = galley.size() + vec2(24.0, 12.0);
+        let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(font), colors.on_accent);
+        let size = galley.size() + 2.0 * pad;
         let y = thumb.center().y.clamp(area.top() + size.y / 2.0 + 4.0, area.bottom() - size.y / 2.0 - 4.0);
         let rect = Rect::from_center_size(pos2(thumb.left() - 10.0 - size.x / 2.0, y), size);
-        let radius = CornerRadius::same(10);
+        let radius = CornerRadius::same(255);
         let shadow = egui::Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(36) };
         painter.add(shadow.as_shape(rect, radius));
-        painter.rect(rect, radius, colors.card, Stroke::new(1.0, colors.border), StrokeKind::Inside);
-        painter.galley(rect.center() - galley.size() / 2.0, galley, colors.fg);
+        painter.rect(rect, radius, colors.accent, Stroke::new(1.0, colors.accent), StrokeKind::Inside);
+        painter.galley(rect.center() - galley.size() / 2.0, galley, colors.on_accent);
     }
 
     pub(super) fn bottom_chrome(
