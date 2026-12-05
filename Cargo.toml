@@ -29,6 +29,77 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
+# Smaller code for what runs cold (start-up, settings, the network, sound, the window system's plumbing): less
+# binary to map. What draws a frame, a page or a letter stays at full speed.
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.egui]
+opt-level = 3
+
+[profile.release.package.epaint]
+opt-level = 3
+
+[profile.release.package.emath]
+opt-level = 3
+
+[profile.release.package.ecolor]
+opt-level = 3
+
+[profile.release.package.skrifa]
+opt-level = 3
+
+[profile.release.package.read-fonts]
+opt-level = 3
+
+[profile.release.package.font-types]
+opt-level = 3
+
+[profile.release.package.harfrust]
+opt-level = 3
+
+[profile.release.package.zeno]
+opt-level = 3
+
+[profile.release.package.vello_cpu]
+opt-level = 3
+
+[profile.release.package.vello_common]
+opt-level = 3
+
+[profile.release.package.glifo]
+opt-level = 3
+
+[profile.release.package.kurbo]
+opt-level = 3
+
+[profile.release.package.peniko]
+opt-level = 3
+
+[profile.release.package.fearless_simd]
+opt-level = 3
+
+[profile.release.package.unicode-segmentation]
+opt-level = 3
+
+[profile.release.package.egui_glow]
+opt-level = 3
+
+[profile.release.package.glow]
+opt-level = 3
+
+[profile.release.package.eframe]
+opt-level = 3
+
+[profile.release.package.egui-winit]
+opt-level = 3
+
+[profile.release.package.wuff]
+opt-level = 3
+
+[profile.release.package.brotli-decompressor]
+opt-level = 3
+
 # The web build (scripts/build-web.sh): the release profile, but not stripped —
 # wasm-bindgen reads sections of the file that stripping removes (and drops
 # what the browser doesn't need itself).
