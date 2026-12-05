@@ -57,7 +57,8 @@ fn main() -> eframe::Result {
         .with_title("The Noble Quran")
         .with_app_id("quran-eg")
         .with_inner_size([1100.0, 860.0])
-        .with_min_inner_size([420.0, 320.0]);
+        .with_min_inner_size([420.0, 320.0])
+        .with_icon(icon());
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "quran-eg",
@@ -68,6 +69,38 @@ fn main() -> eframe::Result {
             Ok(Box::new(app::App::new(cc)))
         }),
     )
+}
+
+/// The window's icon: the app's own, at 64 px. (Without one, eframe decodes and keeps its own 512 px icon, 1 MB.)
+#[cfg(not(target_arch = "wasm32"))]
+fn icon() -> egui::IconData {
+    let Ok(big) = eframe::icon_data::from_png_bytes(include_bytes!("../../packaging/quran-eg.png")) else {
+        return egui::IconData::default();
+    };
+    shrink(&big, 4)
+}
+
+/// `icon` scaled down `by` times: each pixel the mean of its square, weighted by alpha (the colours are unmultiplied).
+#[cfg(not(target_arch = "wasm32"))]
+fn shrink(icon: &egui::IconData, by: u32) -> egui::IconData {
+    let (width, height) = (icon.width / by, icon.height / by);
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0u32; 4];
+            for (sx, sy) in (0..by * by).map(|i| (x * by + i % by, y * by + i / by)) {
+                let p = &icon.rgba[((sy * icon.width + sx) * 4) as usize..][..4];
+                let a = u32::from(p[3]);
+                for c in 0..3 {
+                    sum[c] += u32::from(p[c]) * a;
+                }
+                sum[3] += a;
+            }
+            let colour = |c: usize| sum[c].checked_div(sum[3]).unwrap_or(0) as u8;
+            rgba.extend_from_slice(&[colour(0), colour(1), colour(2), (sum[3] / (by * by)) as u8]);
+        }
+    }
+    egui::IconData { rgba, width, height }
 }
 
 /// The web build: the app runs in the page's canvas (see `web/index.html`).
