@@ -43,7 +43,7 @@ pub struct ChapterResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WordText {
     #[serde(default)]
-    pub text: Option<String>,
+    pub text: Option<Box<str>>,
 }
 
 /// What a [`Word`] is, from its `char_type_name`.
@@ -69,13 +69,13 @@ pub struct Word {
     /// `"word"`, `"end"` (ayah number marker), `"pause"`, `"sajdah"`, `"rub-el-hizb"`.
     pub char_type_name: CharType,
     #[serde(default)]
-    pub text_uthmani: Option<String>,
+    pub text_uthmani: Option<Box<str>>,
     #[serde(default)]
-    pub text_indopak: Option<String>,
+    pub text_indopak: Option<Box<str>>,
     #[serde(default)]
-    pub text_imlaei: Option<String>,
+    pub text_imlaei: Option<Box<str>>,
     #[serde(default)]
-    pub text: Option<String>,
+    pub text: Option<Box<str>>,
     #[serde(default)]
     pub page_number: Option<u16>,
     #[serde(default)]
@@ -86,16 +86,16 @@ pub struct Word {
     pub transliteration: Option<WordText>,
     /// `"2:255:3"` (chapter:verse:position).
     #[serde(default)]
-    pub location: Option<String>,
+    pub location: Option<Box<str>>,
     /// KFGQPC Hafs Unicode text (the fallback while/if a QCF page font is unavailable).
     #[serde(default)]
-    pub qpc_uthmani_hafs: Option<String>,
+    pub qpc_uthmani_hafs: Option<Box<str>>,
     /// QCF V1 glyph code(s) for the page font `v1_page`.
     #[serde(default)]
-    pub code_v1: Option<String>,
+    pub code_v1: Option<Box<str>>,
     /// QCF V2 glyph code(s); also used by the V4 tajweed fonts. Font file: `v2_page`.
     #[serde(default)]
-    pub code_v2: Option<String>,
+    pub code_v2: Option<Box<str>>,
     #[serde(default)]
     pub v1_page: Option<u16>,
     #[serde(default)]
