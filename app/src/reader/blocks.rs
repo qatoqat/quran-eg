@@ -136,12 +136,14 @@ pub struct Block {
     pub asked: web_time::Instant,
     /// Width its widest line needs at scale 1, once known.
     pub natural: Option<f32>,
+    /// Since when its sheet has waited for a font on its way (see `scroll::font_wait`).
+    pub font_wait: Option<f64>,
 }
 
 impl Block {
     pub fn new(key: BlockKey, page: Rc<PageBlock>, height: f32) -> Self {
         let cells = cell_count(&page);
-        Self { key, page, cells, height, below: 0.0, placed: None, sheet: None, job: None, asked: web_time::Instant::now(), natural: None }
+        Self { key, page, cells, height, below: 0.0, placed: None, sheet: None, job: None, asked: web_time::Instant::now(), natural: None, font_wait: None }
     }
 
     pub fn has_bismillah(&self) -> bool {

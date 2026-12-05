@@ -517,3 +517,18 @@ fn the_flashlight_holds_while_the_page_scrolls_under_a_resting_mouse() {
     bench.frames(40);
     assert!(lit(&bench, below.0) == 1.0 && lit(&bench, third.0) == 0.0);
 }
+
+#[test]
+fn a_sheet_waits_a_while_for_a_font_on_its_way() {
+    use super::scroll::font_wait;
+    let mut since = None;
+    assert_eq!(font_wait(false, &mut since, 1.0), None, "nothing on its way: drawn now");
+    assert_eq!(font_wait(true, &mut since, 2.0), Some(super::FONT_WAIT));
+    assert_eq!(since, Some(2.0));
+    assert!(font_wait(true, &mut since, 2.5).is_some_and(|left| (left - (super::FONT_WAIT - 0.5)).abs() < 1e-9));
+    assert_eq!(font_wait(true, &mut since, 2.0 + super::FONT_WAIT), None, "waited long enough: drawn without it");
+    // The font came: the next wait starts over.
+    assert_eq!(font_wait(false, &mut since, 9.0), None);
+    assert_eq!(since, None);
+    assert_eq!(font_wait(true, &mut since, 10.0), Some(super::FONT_WAIT));
+}

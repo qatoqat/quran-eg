@@ -13,7 +13,7 @@ use quran_core::view::{Position, WordRef};
 
 use super::blocks::{self, Block, JobInput, Spec};
 use super::place::{self, Metrics};
-use super::{Env, MAX_PX_PER_EM, RESIZE_SETTLE, Reader};
+use super::{Env, FONT_WAIT, MAX_PX_PER_EM, RESIZE_SETTLE, Reader};
 use crate::glyphs::Palette;
 use crate::task;
 
@@ -49,6 +49,17 @@ fn settled(block: &Block, env: &Env<'_>, set: FontSet) -> bool {
         Some(page) => block.sheet.as_ref().is_some_and(|s| s.spec.fonts[0]) || env.fonts.page_failed(set, page),
         None => block.sheet.is_some(),
     }
+}
+
+/// Whether a sheet should wait for a font still loading (`pending`), and if so for how much longer: from the first
+/// time it waited (`since`, kept between frames) up to [`FONT_WAIT`]. Nothing pending, the wait starts over.
+pub(super) fn font_wait(pending: bool, since: &mut Option<f64>, now: f64) -> Option<f64> {
+    if !pending {
+        *since = None;
+        return None;
+    }
+    let left = *since.get_or_insert(now) + FONT_WAIT - now;
+    (left > 0.0).then_some(left)
 }
 
 /// A guess at the height of the translations under a page that hasn't drawn them yet.
@@ -221,15 +232,18 @@ impl Reader {
         let wanted = [block.page.page, block.has_bismillah().then_some(1)];
         let mut fonts = [None, None];
         let mut there = [false; 2];
+        let mut pending = false;
         for k in 0..2 {
             let Some(page) = wanted[k] else { continue };
             let kept = had[k] && !env.fonts.page_failed(set, page);
             fonts[k] = if kept { env.fonts.loaded_page(set, page) } else { env.fonts.page(set, page) };
             there[k] = fonts[k].is_some() || kept;
+            pending |= !there[k] && env.fonts.page_loading(set, page);
         }
         let fallback = env.fonts.fallback();
         let has_banner = block.page.items.iter().any(|i| matches!(i, Item::SurahHeader { .. }));
         let ornaments = if has_banner { env.fonts.ornaments() } else { None };
+        pending |= env.fonts.loading(fallback.is_none(), has_banner && ornaments.is_none());
         let spec = Spec {
             px_per_em: self.px_per_em,
             // A single-colour font has no palettes: the theme tints it when drawn.
@@ -244,6 +258,12 @@ impl Reader {
             return; // nothing to draw with yet: placeholders
         }
         if block.sheet.as_ref().is_some_and(|s| s.spec == spec) || block.drawing(&spec) {
+            return;
+        }
+        // A font on its way (2-3 ms from the disk cache, longer from the network) is waited for, the page left as it
+        // is meanwhile: drawn without it, its words would change shape and place when it came.
+        if let Some(left) = font_wait(pending, &mut block.font_wait, now) {
+            ctx.request_repaint_after_secs(left as f32);
             return;
         }
         // While the size keeps changing (a window being resized), the sheet it has is scaled.

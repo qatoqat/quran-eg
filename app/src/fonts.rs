@@ -168,6 +168,11 @@ impl FontStore {
         matches!(self.pages.get(&(set, page)), Some(Status::Failed))
     }
 
+    /// This page's font has been asked for and is still on its way.
+    pub fn page_loading(&self, set: FontSet, page: u16) -> bool {
+        matches!(self.pages.get(&(set, page)), Some(Status::Loading))
+    }
+
     /// The font for text-mode words and Arabic labels, if it is loaded.
     pub fn fallback(&mut self) -> Option<Arc<ArabicFont>> {
         let entry = self.fallback.get_or_insert_with(|| {
@@ -186,6 +191,11 @@ impl FontStore {
 
     pub fn fallback_failed(&self) -> bool {
         matches!(self.fallback, Some(Status::Failed))
+    }
+
+    /// The fallback text font (`fallback`) or the banner's ornament fonts (`ornaments`) asked for and still on their way.
+    pub fn loading(&self, fallback: bool, ornaments: bool) -> bool {
+        (fallback && matches!(self.fallback, Some(Status::Loading))) || (ornaments && matches!(self.ornaments, Some(Status::Loading)))
     }
 
     /// Free the loaded page fonts `keep` doesn't want (pages far from the viewport), but for the pinned ones.

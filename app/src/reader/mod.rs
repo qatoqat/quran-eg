@@ -58,6 +58,9 @@ pub const LOOSE_GAP: f32 = 0.1;
 const MAX_PX_PER_EM: f32 = 192.0;
 /// A sheet is redrawn at a new size once the size has stayed put this long.
 const RESIZE_SETTLE: f64 = 0.15;
+/// How long a page's sheet waits for a font still on its way (a page font, the fallback text font, the banner's
+/// ornaments) before it is drawn without it: drawn sooner, its words would change shape and place when the font came.
+const FONT_WAIT: f64 = 1.5;
 
 /// What a view needs from the app.
 pub struct Env<'a> {
