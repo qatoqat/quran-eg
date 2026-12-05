@@ -2354,6 +2354,7 @@ dependencies = [
  "md-5",
  "qcf-glyphs",
  "quran-core",
+ "serde",
  "serde_json",
  "skrifa 0.44.0",
  "tungstenite",
