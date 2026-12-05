@@ -11,14 +11,15 @@ use crate::api::{Verse, Word};
 use crate::glyph;
 use crate::integrity;
 use crate::reference;
+use crate::view::WordRef;
 
 /// One drawable word (or ayah-end marker) with everything the renderer needs.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WordCell {
-    /// `"chapter:verse:position"`.
-    pub location: String,
-    pub verse_key: String,
+    /// The verse's chapter and number and the word's position in it (see [`WordCell::location`]).
+    pub chapter: u16,
     pub verse_number: u16,
+    pub position: u16,
     pub page: Option<u16>,
     pub line: Option<u16>,
     /// The `end` (ayah number) marker.
@@ -35,6 +36,23 @@ pub struct WordCell {
     pub transliteration: Option<String>,
     /// On a verse's first cell: the verse's word count (the cell is the verse's anchor).
     pub anchor: Option<usize>,
+}
+
+impl WordCell {
+    /// The word, as a [`WordRef`].
+    pub fn at(&self) -> WordRef {
+        WordRef { chapter: self.chapter, verse: self.verse_number, word: self.position }
+    }
+
+    /// `"chapter:verse:position"`.
+    pub fn location(&self) -> String {
+        self.at().location()
+    }
+
+    /// `"chapter:verse"`.
+    pub fn verse_key(&self) -> String {
+        self.at().verse_key()
+    }
 }
 
 /// How a line's words are spread across the line.
@@ -207,9 +225,9 @@ fn word_cell(v: &Verse, w: &Word, layout: Option<(u16, u16)>, qpc: Option<&str>)
         _ => glyph::Marks::default(),
     };
     WordCell {
-        location: format!("{}:{}", v.verse_key, w.position),
-        verse_key: v.verse_key.clone(),
+        chapter: v.chapter_number().unwrap_or(0),
         verse_number: v.verse_number,
+        position: w.position,
         page: layout.map(|(p, _)| p),
         line: layout.map(|(_, l)| l),
         is_end: w.is_end_marker(),
@@ -251,12 +269,12 @@ fn flow_cells(v: &Verse, reason: FlowReason) -> Vec<WordCell> {
                 .map(|t| t.split_whitespace().collect())
                 .unwrap_or_default();
             let blank =
-                WordCell { verse_key: v.verse_key.clone(), verse_number: v.verse_number, ..WordCell::default() };
+                WordCell { chapter: v.chapter_number().unwrap_or(0), verse_number: v.verse_number, ..WordCell::default() };
             let mut cells: Vec<WordCell> = tokens
                 .iter()
                 .enumerate()
                 .map(|(i, t)| WordCell {
-                    location: format!("{}:{}", v.verse_key, i + 1),
+                    position: i as u16 + 1,
                     text: Some(t.to_string()),
                     marks: glyph::Marks::of(t),
                     ..blank.clone()
@@ -264,11 +282,11 @@ fn flow_cells(v: &Verse, reason: FlowReason) -> Vec<WordCell> {
                 .collect();
             if cells.is_empty() {
                 // No text at all: one visible placeholder rather than nothing.
-                cells.push(WordCell { location: format!("{}:1", v.verse_key), ..blank.clone() });
+                cells.push(WordCell { position: 1, ..blank.clone() });
             }
             let n = cells.len();
             cells.push(WordCell {
-                location: format!("{}:{}", v.verse_key, n + 1),
+                position: n as u16 + 1,
                 is_end: true,
                 text: Some(glyph::arabic_number(v.verse_number)),
                 ..blank
@@ -449,7 +467,7 @@ mod tests {
         // Anchor on each verse's first word, counting non-end words.
         let Item::Line { cells, .. } = &l.pages[0].items[0] else { panic!() };
         assert_eq!(cells[0].anchor, Some(3));
-        assert_eq!(cells[0].location, "2:4:1");
+        assert_eq!(cells[0].location(), "2:4:1");
         assert_eq!(cells[1].anchor, None);
         assert_eq!((cells[0].page, cells[0].line), (Some(2), Some(14)));
         assert_eq!(cells[0].glyph.as_deref(), Some("g1"));

@@ -238,22 +238,20 @@ impl Reader {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn on_last_lines(&self, at: WordRef, n: usize) -> bool {
         use quran_core::mushaf_layout::Item;
-        let location = at.location();
         let Some(block) = self.blocks.last() else { return false };
         let lines = block.page.items.iter().filter_map(|item| match item {
             Item::Line { cells, .. } => Some(cells),
             _ => None,
         });
         let lines: Vec<_> = lines.collect();
-        lines.iter().rev().take(n).any(|cells| cells.iter().any(|c| c.location == location))
+        lines.iter().rev().take(n).any(|cells| cells.iter().any(|c| c.at() == at))
     }
 
     /// Whether this view shows the word (a page's shows only the words printed on it, of a verse over a page turn too).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn has_word(&self, at: WordRef) -> bool {
-        let location = at.location();
         use quran_core::mushaf_layout::Item;
-        let holds = |item: &Item| matches!(item, Item::Line { cells, .. } | Item::Flow { cells, .. } if cells.iter().any(|c| c.location == location));
+        let holds = |item: &Item| matches!(item, Item::Line { cells, .. } | Item::Flow { cells, .. } if cells.iter().any(|c| c.at() == at));
         self.blocks.iter().any(|b| b.page.items.iter().any(holds))
     }
 

@@ -18,7 +18,7 @@ pub fn gaps(block: &PageBlock) -> Vec<usize> {
     }
     let line = |i: usize| match block.items.get(i)? {
         Item::Line { line, cells, .. } => {
-            let surah = |c: Option<&crate::mushaf_layout::WordCell>| c?.location.split(':').next()?.parse::<u16>().ok();
+            let surah = |c: Option<&crate::mushaf_layout::WordCell>| Some(c?.chapter).filter(|&c| c > 0);
             Some((*line, surah(cells.first())?, surah(cells.last())?)).filter(|&(_, s, _)| s < LAST_SURAHS)
         }
         _ => None,
@@ -56,7 +56,7 @@ mod tests {
     }
 
     fn page_at(number: u16, rows: &[Row]) -> PageBlock {
-        let cell = |s: u16| WordCell { location: format!("{s}:1:1"), ..Default::default() };
+        let cell = |s: u16| WordCell { chapter: s, verse_number: 1, position: 1, ..Default::default() };
         let items = rows
             .iter()
             .map(|r| match *r {

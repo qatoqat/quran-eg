@@ -9,6 +9,7 @@ use egui::{Align, Color32, FontId, Galley, Vec2, text::LayoutJob};
 use quran_core::api::Verse;
 use quran_core::mushaf_layout::{FlowReason, Item, LineAlign, PageBlock, WordCell};
 use quran_core::settings::MUSHAF_LINE;
+use quran_core::view::WordRef;
 
 use crate::sheet::Sprite;
 
@@ -104,13 +105,13 @@ impl Metrics {
 }
 
 /// Sprite key of a word cell.
-pub fn word_key(location: &str) -> u64 {
-    key(&("w", location))
+pub fn word_key(at: WordRef) -> u64 {
+    key(&("w", at.chapter, at.verse, at.word))
 }
 
 /// Sprite key of a word's signs drawn on their own from its text (memorizing hides the rest).
-pub fn sign_key(location: &str) -> u64 {
-    key(&("s", location))
+pub fn sign_key(at: WordRef) -> u64 {
+    key(&("s", at.chapter, at.verse, at.word))
 }
 
 /// Sprite key of a label of a surah banner or Bismillah line.
@@ -268,7 +269,7 @@ fn placeholder_width(cell: &WordCell, em: f32) -> f32 {
 
 fn place_cell(input: &mut Input<'_>, item: usize, index: usize, cell: &WordCell, settled: &mut bool) -> Word {
     let m = *input.metrics;
-    let key = word_key(&cell.location);
+    let key = word_key(cell.at());
     let sprite = input.sprites.and_then(|s| s.get(&key));
     let (mode, glyph_width) = match sprite {
         Some(s) if s.glyph => (Mode::Glyph, s.advance * m.em),
@@ -395,7 +396,7 @@ pub fn flow_note(reason: FlowReason, verse_key: &str) -> String {
 /// The width (em) of a justified line's words, once every one of them is drawn.
 fn words_width(item: &Item, sprites: Option<&std::collections::HashMap<u64, Sprite>>) -> Option<f32> {
     let Item::Line { cells, align: LineAlign::Justify, .. } = item else { return None };
-    cells.iter().map(|c| sprites?.get(&word_key(&c.location)).map(|s| s.advance)).sum()
+    cells.iter().map(|c| sprites?.get(&word_key(c.at())).map(|s| s.advance)).sum()
 }
 
 /// Lay a page out. Every cell of the block gets a place.
@@ -556,13 +557,16 @@ mod tests {
     #[test]
     fn a_line_much_shorter_than_the_pages_others_is_centred() {
         use quran_core::mushaf_layout::{Item, PageBlock, WordCell};
-        let line = |line: u16, n: usize| {
-            let cells = (0..n).map(|i| WordCell { location: format!("1:{line}:{i}"), ..WordCell::default() }).collect();
+        let line = |line: u16, n: u16| {
+            let cells = (0..n).map(|i| WordCell { chapter: 1, verse_number: line, position: i, ..WordCell::default() }).collect();
             Item::Line { line, cells, align: LineAlign::Justify }
         };
         let block = PageBlock { page: Some(9), items: vec![line(1, 10), line(2, 9), line(3, 7), line(4, 10)], verse_keys: vec![] };
         let sprite = Sprite { kind: crate::sheet::Kind::Mask, glyph: true, parts: vec![], advance: 1.0 };
-        let sprites = (1..=4).flat_map(|l| (0..10).map(move |i| format!("1:{l}:{i}"))).map(|at| (word_key(&at), sprite.clone())).collect();
+        let sprites = (1..=4)
+            .flat_map(|l| (0..10).map(move |i| WordRef { chapter: 1, verse: l, word: i }))
+            .map(|at| (word_key(at), sprite.clone()))
+            .collect();
         let ctx = egui::Context::default();
         let mut centred = vec![];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {

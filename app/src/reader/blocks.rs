@@ -244,14 +244,14 @@ pub fn requests(page: &PageBlock, chapters: &[Chapter], bismillah: Option<&Verse
                     // An ayah number that is not QPC text is drawn plain, in a ring.
                     let font = if c.is_end && !c.qpc { TextFont::Number } else { TextFont::Fallback };
                     out.push(Request {
-                        key: word_key(&c.location),
+                        key: word_key(c.at()),
                         glyph: c.glyph.clone().filter(|_| c.page.is_some() && c.page == page.page).map(|g| (0, g)),
                         text: text.clone().map(|text| Text { text, em, font, fit: None }),
                     });
                     // The word's signs alone, where its text has them: drawn while memorizing hides the word, if the
                     // page font does not draw them apart from its letters.
                     if let Some(text) = text.filter(|_| c.marks.any() && !c.is_end) {
-                        out.push(Request { key: sign_key(&c.location), glyph: None, text: Some(Text { text, em, font: TextFont::Signs, fit: None }) });
+                        out.push(Request { key: sign_key(c.at()), glyph: None, text: Some(Text { text, em, font: TextFont::Signs, fit: None }) });
                     }
                 }
             }
@@ -406,6 +406,7 @@ mod tests {
     use super::super::tests::verse;
     use super::*;
     use quran_core::mushaf_layout::{Trim, build_layout};
+    use quran_core::view::WordRef;
     use serde_json::json;
 
     fn chapter(id: u16) -> Chapter {
@@ -432,7 +433,7 @@ mod tests {
         let words: Vec<&Request> = all.iter().filter(|r| r.glyph.is_some()).collect();
         assert_eq!(words.len(), 8);
         assert!(words.iter().all(|r| r.glyph.as_ref().unwrap().0 == 0 && r.text.is_some()));
-        assert_eq!(words[0].key, word_key("112:1:1"));
+        assert_eq!(words[0].key, word_key(WordRef { chapter: 112, verse: 1, word: 1 }));
         let texts: Vec<(&str, TextFont)> =
             all.iter().filter(|r| r.glyph.is_none()).filter_map(|r| r.text.as_ref()).map(|t| (t.text.as_str(), t.font)).collect();
         assert_eq!(
@@ -480,7 +481,10 @@ mod tests {
             .filter(|r| r.2 == TextFont::Signs)
             .collect();
         // The muʿānaqa dots of رَيۡبَۛ and فِيهِۛ, each from the word's text (as big as the word's text).
-        assert_eq!(signs, [(sign_key("2:2:4"), "رَيۡبَۛ", TextFont::Signs), (sign_key("2:2:5"), "فِيهِۛ", TextFont::Signs)]);
+        assert_eq!(signs, [
+                (sign_key(WordRef { chapter: 2, verse: 2, word: 4 }), "رَيۡبَۛ", TextFont::Signs),
+                (sign_key(WordRef { chapter: 2, verse: 2, word: 5 }), "فِيهِۛ", TextFont::Signs)
+            ]);
         assert_eq!(all.len(), 8 + 2, "every word, and the two signs");
     }
 

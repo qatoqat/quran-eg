@@ -172,12 +172,6 @@ pub struct Canvas<'a> {
 /// baseline and the text size.
 pub type Slot = ((u16, u16, u16), Rect, f32, f32);
 
-/// `"s:a:w"` as numbers.
-fn location(s: &str) -> Option<(u16, u16, u16)> {
-    let mut it = s.split(':').map(|x| x.parse::<u16>().ok());
-    Some((it.next()??, it.next()??, it.next()??))
-}
-
 impl Canvas<'_> {
     fn snap(&self, v: f32) -> f32 {
         (v * self.pixels_per_point).round() / self.pixels_per_point
@@ -317,12 +311,12 @@ impl Canvas<'_> {
             _ => None,
         });
         // The ayah's words (not its end) are the voice pointer's places, and what memorizing hides.
-        let at = cell.filter(|c| !c.is_end).and_then(|c| location(&c.location));
+        let at = cell.filter(|c| !c.is_end).map(|c| (c.chapter, c.verse_number, c.position));
         let alpha = at.zip(self.shade).map_or(1.0, |(at, shade)| shade.word(at));
         let marks = cell.map(|c| c.marks).unwrap_or_default();
         // A hidden word's signs drawn on their own from its text, its right end at `right` (memorizing).
         let signs = |mesh: &mut Mesh, right: &dyn Fn(&Sprite) -> f32| {
-            let signs = cell.filter(|_| alpha < 1.0 && marks.any()).and_then(|c| sheet?.sprites.get(&sign_key(&c.location)));
+            let signs = cell.filter(|_| alpha < 1.0 && marks.any()).and_then(|c| sheet?.sprites.get(&sign_key(c.at())));
             if let Some(signs) = signs {
                 self.sprite(mesh, signs, right(signs), baseline, c.fg, Fade::all(1.0 - alpha));
             }
