@@ -291,7 +291,9 @@ impl Reader {
         }
     }
 
-    /// Free the sheets, placements and fonts of pages far from the viewport.
+    /// Free the sheets, placements and fonts of pages far from the viewport: a
+    /// quarter of a view outside what `place_near` keeps drawn, so a page
+    /// scrolled back to is drawn again (a few ms on a worker) rather than kept.
     pub(super) fn release_far(&mut self, env: &mut Env<'_>, view: f32) {
         let view_top = self.scroll - self.top_height;
         let set = FontSet::of(env.settings.mushaf_font);
@@ -300,7 +302,7 @@ impl Reader {
         let mut top = 0.0;
         for block in &mut self.blocks {
             let bottom = top + block.height;
-            if bottom < view_top - 2.5 * view || top > view_top + 3.5 * view {
+            if bottom < view_top - 1.25 * view || top > view_top + 2.25 * view {
                 block.release();
             } else {
                 keep.extend(block.page.page);
