@@ -352,8 +352,8 @@ fn memorizing_hides_the_ayahs_words_in_their_places_and_lays_out_nothing_again()
     let mut bench = Bench::new(sixty_verses());
     bench.settings.show_page_translation = true;
     bench.reader.scroll = 700.0;
-    // (Its pages fade in over FADE_IN: frames of 1/60 s.)
-    bench.frames(14);
+    // (Its first pages fade in over twice FADE_IN: frames of 1/60 s.)
+    bench.frames(24);
     let em = bench.reader.metrics_now(&bench.settings, &bench.colors).em;
     let before = bench.layout();
     let shown = bench.frame(Vec::new());
@@ -407,7 +407,8 @@ fn memorizing_hides_the_ayahs_words_in_their_places_and_lays_out_nothing_again()
 fn the_flashlight_shows_the_words_under_the_mouse_and_the_voice_a_moment() {
     let mut bench = Bench::new(sixty_verses());
     bench.reader.scroll = 700.0;
-    bench.frames(8);
+    // (Its first pages fade in over twice FADE_IN: frames of 1/60 s.)
+    bench.frames(24);
     let em = bench.reader.metrics_now(&bench.settings, &bench.colors).em;
     let (_, opaque) = boxes(&bench.frame(Vec::new()), em);
     let before = bench.layout();
@@ -679,8 +680,11 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
     assert_eq!(bench.reader.blocks[0].shown, Some(3.1));
 
     // Fading in: from nothing to whole over FADE_IN, fast at first.
-    assert_eq!((super::fade_in(0.0), super::fade_in(super::FADE_IN), super::fade_in(9.0)), (0.0, 1.0, 1.0));
-    assert!(super::fade_in(super::FADE_IN / 2.0) > 0.75);
+    assert_eq!((super::fade_in(0.0, false), super::fade_in(super::FADE_IN, false), super::fade_in(9.0, false)), (0.0, 1.0, 1.0));
+    assert!(super::fade_in(super::FADE_IN / 2.0, false) > 0.75);
+    // The first pages a view shows take twice as long.
+    assert!(super::fade_in(super::FADE_IN, true) < 1.0);
+    assert_eq!(super::fade_in(2.0 * super::FADE_IN, true), 1.0);
 }
 
 #[test]
@@ -703,9 +707,10 @@ fn while_scrolling_a_bubble_by_the_scroll_bar_says_the_page() {
     // Never shown before the reader scrolls.
     assert_eq!(Bubble::opacity(f64::NEG_INFINITY, f64::NEG_INFINITY, 3.0), 0.0);
 
-    // In a view: the wheel shows it, left of the scroll bar; still, it goes.
+    // In a view: a slow scroll does not show it; a fast one does, left of the scroll bar; still, it goes.
     let mut bench = Bench::new(sixty_verses());
     bench.frames(3);
+    let wheel = |dy: f32| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel };
     let bubble = |out: &egui::FullOutput| {
         out.shapes.iter().find_map(|s| match &s.shape {
             // The page number, by the scroll bar (the pages' own number pills are in the column).
@@ -714,10 +719,12 @@ fn while_scrolling_a_bubble_by_the_scroll_bar_says_the_page() {
         })
     };
     assert!(bubble(&bench.frame(Vec::new())).is_none());
-    let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel };
-    bench.frame(vec![egui::Event::PointerMoved(Pos2::new(500.0, 400.0)), wheel]);
+    bench.frame(vec![egui::Event::PointerMoved(Pos2::new(500.0, 400.0)), wheel(-40.0)]);
     bench.frames(10);
-    let at = bubble(&bench.frame(Vec::new())).expect("shown while scrolling");
+    assert!(bubble(&bench.frame(Vec::new())).is_none(), "not for a slow scroll");
+    bench.frame(vec![wheel(-3000.0)]);
+    bench.frames(10);
+    let at = bubble(&bench.frame(Vec::new())).expect("shown while scrolling fast");
     assert!(at.x < 1000.0 - 10.0 - 20.0 && at.y > 0.0 && at.y < 800.0, "{at:?}");
     bench.frames(90);
     assert!(bubble(&bench.frame(Vec::new())).is_none(), "gone a moment after");

@@ -117,9 +117,10 @@ fn metrics_for(s: &Settings, muted: egui::Color32, column: f32, widest: Option<f
     }
 }
 
-/// How opaque a page is `since` seconds after it was shown: fading in over [`FADE_IN`], fast then slower (ease-out).
-fn fade_in(since: f64) -> f32 {
-    let t = (since / FADE_IN).clamp(0.0, 1.0) as f32;
+/// How opaque a page is `since` seconds after it was shown: fading in over [`FADE_IN`] (twice that for the first pages
+/// a view shows, `opening` it), fast then slower (ease-out).
+fn fade_in(since: f64, opening: bool) -> f32 {
+    let t = (since / if opening { 2.0 * FADE_IN } else { FADE_IN }).clamp(0.0, 1.0) as f32;
     1.0 - (1.0 - t).powi(3)
 }
 
@@ -182,8 +183,10 @@ pub struct Reader {
     travel: f32,
     /// How fast that is.
     pace: scroll::Pace,
-    /// Beside the scroll bar while the reader scrolls: where the view is.
+    /// Beside the scroll bar while the reader scrolls fast: where the view is.
     bubble: chrome::Bubble,
+    /// When the view first showed pages: those fade in slower, the view having just been opened.
+    opened_at: Option<f64>,
 }
 
 impl Reader {
@@ -311,6 +314,7 @@ impl Reader {
             travel: 0.0,
             pace: scroll::Pace::default(),
             bubble: chrome::Bubble::default(),
+            opened_at: None,
         }
     }
 
@@ -598,7 +602,7 @@ impl Reader {
             let Some(placed) = block.placed.as_ref().filter(|_| top < area.bottom() && y > area.top()) else { continue };
             // A page not shown yet is not painted: the background, until it fades in.
             let Some(shown) = block.shown else { continue };
-            let opacity = fade_in(now - shown);
+            let opacity = fade_in(now - shown, self.opened_at == Some(shown));
             if opacity < 1.0 {
                 ui.ctx().request_repaint();
             }

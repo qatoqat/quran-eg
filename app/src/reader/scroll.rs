@@ -376,10 +376,12 @@ impl Reader {
                 drawing |= block.job.is_some() && bottom >= from && block_top <= to;
             }
         }
-        if !waiting && (seen || !drawing) {
+        if !waiting && (seen || !drawing) && !in_view.is_empty() {
             for i in in_view {
                 self.blocks[i].shown = Some(now);
             }
+            // The first the view shows: they fade in slower (see `fade_in`).
+            self.opened_at.get_or_insert(now);
         }
     }
 

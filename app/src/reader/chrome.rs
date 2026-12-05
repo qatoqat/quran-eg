@@ -186,11 +186,15 @@ impl Reader {
         let now = ctx.input(|i| i.time);
         let bubble = &mut self.bubble;
         if self.travel != bubble.travel {
-            // Moving again after it had gone: a new bout.
-            if Bubble::opacity(bubble.since, bubble.moved, now) <= 0.0 {
-                bubble.since = now;
+            // Only scrolling fast shows it: too fast for the pages to be drawn (see `Pace`).
+            if self.pace.wait(now).is_some() {
+                // Moving again after it had gone: a new bout.
+                if Bubble::opacity(bubble.since, bubble.moved, now) <= 0.0 {
+                    bubble.since = now;
+                }
+                bubble.moved = now;
             }
-            (bubble.travel, bubble.moved) = (self.travel, now);
+            bubble.travel = self.travel;
         }
         let opacity = Bubble::opacity(bubble.since, bubble.moved, now);
         let (Some(thumb), Some(at)) = (thumb, self.position) else { return };

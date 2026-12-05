@@ -37,8 +37,11 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   left: the tiles count down each column, the columns go from the right (three at
   most for the surahs, two for the ajzāʾ), and the number badges and the group
   headings are at the right.
-- **Scroll bar bubble**: while the reader scrolls, a pill by the scroll bar's thumb,
-  styled like the header's chosen Surah | Juz | Page segment, gives the page number.
+- **Scroll bar bubble**: while the reader scrolls fast (too fast for pages to be
+  drawn), a pill by the scroll bar's thumb, styled like the header's chosen
+  Surah | Juz | Page segment, gives the page number.
+- **Pages fade in** once drawn (150 ms; 300 ms for the first pages of a view just
+  opened or switched to), never as empty boxes first.
 - **Word by word**: the English meaning and/or the transliteration under each word,
   or in a tooltip on hover.
 - **Verse translations** under each page (optional), with footnotes and a copy
