@@ -3,6 +3,7 @@
 //! file renamed over it), and only there: it is the reader's own copy. An answer asked for again replaces the kept
 //! one only if it holds what that one held (`holds`): an update never takes a verse, a word or a list away.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -10,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use md5::{Digest, Md5};
 use quran_core::settings::storage::{APP_DIR, write_atomic};
-use serde_json::Value;
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 pub struct Store {
     dir: PathBuf,
@@ -91,17 +92,97 @@ impl Store {
 /// Whether a new answer holds what the kept one did: its fields, every verse it had (in order, with as many words),
 /// and something in every list that had something. A kept answer that can't be read is replaced by any that can.
 pub fn holds(kept: &[u8], fresh: &[u8]) -> bool {
-    let Ok(Value::Object(fresh)) = serde_json::from_slice(fresh) else { return false };
-    let Ok(Value::Object(kept)) = serde_json::from_slice(kept) else { return true };
-    let words = |v: &Value| v.get("words").and_then(Value::as_array).map(Vec::len);
-    let verses = |list: &[Value]| list.iter().map(|v| (v.get("verse_key").and_then(Value::as_str).map(str::to_owned), words(v))).collect::<Vec<_>>();
+    let Ok(fresh) = serde_json::from_slice::<BTreeMap<String, Shape>>(fresh) else { return false };
+    let Ok(kept) = serde_json::from_slice::<BTreeMap<String, Shape>>(kept) else { return true };
+    fn verses(list: &[Shape]) -> Vec<(Option<&str>, Option<usize>)> {
+        list.iter().map(|v| (v.verse_key(), v.words())).collect()
+    }
     kept.iter().all(|(key, old)| match (old, fresh.get(key)) {
         (_, None) => false,
-        (Value::Array(old), Some(Value::Array(new))) if key == "verses" => verses(old) == verses(new),
-        (Value::Array(old), Some(Value::Array(new))) => old.is_empty() || !new.is_empty(),
-        (Value::Object(_), Some(new)) if key == "verse" => words(old) == words(new),
+        (Shape::List(old), Some(Shape::List(new))) if key == "verses" => verses(old) == verses(new),
+        (Shape::List(old), Some(Shape::List(new))) => old.is_empty() || !new.is_empty(),
+        (Shape::Map { .. }, Some(new)) if key == "verse" => old.words() == new.words(),
         (_, Some(_)) => true,
     })
+}
+
+/// What [`holds`] looks at in a JSON value, read without keeping the rest (a `serde_json::Value` of a long answer
+/// takes several times its size): a list's items, an object's `verse_key` and its `words`, a text.
+enum Shape {
+    List(Vec<Shape>),
+    Map { verse_key: Option<String>, words: Option<usize> },
+    Text(String),
+    Other,
+}
+
+impl Shape {
+    fn verse_key(&self) -> Option<&str> {
+        match self {
+            Shape::Map { verse_key, .. } => verse_key.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn words(&self) -> Option<usize> {
+        match self {
+            Shape::Map { words, .. } => *words,
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Shape {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Read;
+        impl<'de> Visitor<'de> for Read {
+            type Value = Shape;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Shape, A::Error> {
+                let mut list = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    list.push(item);
+                }
+                Ok(Shape::List(list))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Shape, A::Error> {
+                let (mut verse_key, mut words) = (None, None);
+                while let Some(key) = map.next_key::<std::borrow::Cow<'_, str>>()? {
+                    match &*key {
+                        "verse_key" => verse_key = Some(map.next_value::<Shape>()?),
+                        "words" => words = Some(map.next_value::<Shape>()?),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(Shape::Map {
+                    verse_key: verse_key.and_then(|k| if let Shape::Text(k) = k { Some(k) } else { None }),
+                    words: words.and_then(|w| if let Shape::List(w) = w { Some(w.len()) } else { None }),
+                })
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Shape, E> {
+                Ok(Shape::Text(v.to_owned()))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Shape, E> {
+                Ok(Shape::Other)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Shape, E> {
+                Ok(Shape::Other)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Shape, E> {
+                Ok(Shape::Other)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Shape, E> {
+                Ok(Shape::Other)
+            }
+            fn visit_unit<E>(self) -> Result<Shape, E> {
+                Ok(Shape::Other)
+            }
+        }
+        deserializer.deserialize_any(Read)
+    }
 }
 
 #[cfg(test)]

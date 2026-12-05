@@ -188,7 +188,7 @@ fn check_page(page: u16, verses: &[Verse], font: &Arc<dyn PageGlyphs>, shared: &
 
     // Banner and Bismillah exactly where a surah starts: right before the line of its first word.
     let starts_surah = |i: usize| match block.items.get(i) {
-        Some(Item::Line { cells, .. }) => cells.first().and_then(|c| c.location.strip_suffix(":1:1")).and_then(|c| c.parse::<u16>().ok()),
+        Some(Item::Line { cells, .. }) => cells.first().filter(|c| (c.verse_number, c.position) == (1, 1)).map(|c| c.chapter),
         _ => None,
     };
     for (i, item) in block.items.iter().enumerate() {
@@ -246,15 +246,14 @@ fn check_page(page: u16, verses: &[Verse], font: &Arc<dyn PageGlyphs>, shared: &
     for item in &block.items {
         let Item::Line { cells, .. } = item else { continue };
         for cell in cells {
-            let key = word_key(&cell.location);
+            let key = word_key(cell.at());
             if !keys.insert(key) {
-                problems.push(format!("{} is on the page twice", cell.location));
+                problems.push(format!("{} is on the page twice", cell.location()));
             }
             if let Some(problem) = glyph_problem(&sheet, sheet.sprites.get(&key)) {
-                problems.push(format!("{} {problem} ({:?})", cell.location, cell.glyph));
+                problems.push(format!("{} {problem} ({:?})", cell.location(), cell.glyph));
             }
-            let mut parts = cell.location.split(':').filter_map(|n| n.parse::<u16>().ok());
-            order.push((parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0)));
+            order.push((cell.chapter, cell.verse_number, cell.position));
         }
     }
     if !order.is_sorted() {
@@ -293,8 +292,8 @@ fn check_page(page: u16, verses: &[Verse], font: &Arc<dyn PageGlyphs>, shared: &
                     problems.push(format!("line {line} needs {needs:.1} of {:.1}: it overflows", m.line_width));
                 }
                 for (j, word) in words.iter().enumerate() {
-                    let at = &cells[j].location;
-                    if word.cell != Some((i, j)) || word.key != word_key(at) {
+                    let at = cells[j].location();
+                    if word.cell != Some((i, j)) || word.key != word_key(cells[j].at()) {
                         problems.push(format!("{at} is not at its place in line {line}"));
                     }
                     if word.mode != Mode::Glyph {

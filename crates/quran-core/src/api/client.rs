@@ -222,14 +222,17 @@ impl Client {
     }
 }
 
-/// Parse an API response body. The API repeats some keys in an object when a
-/// field it sends by default is also requested explicitly (e.g. `line_number` in
-/// `word_fields`), and derived serde types reject duplicate fields. Going through
-/// `serde_json::Value` first keeps the last value of a repeated key, as browsers'
-/// `JSON.parse` does, so such responses still load.
+/// Parse an API response body, straight into its types. The API repeats some
+/// keys in an object when a field it sends by default is also requested
+/// explicitly (`line_number` in `word_fields`), which derived serde types
+/// reject: a word's repeat is read by [`Word`]'s own reader, and an answer
+/// still refused goes through `serde_json::Value`, which keeps the last value
+/// of a repeated key, as browsers' `JSON.parse` does, at several times the memory.
 pub fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T> {
-    let value: serde_json::Value = serde_json::from_str(body)?;
-    Ok(serde_json::from_value(value)?)
+    serde_json::from_str(body).or_else(|_| {
+        let value: serde_json::Value = serde_json::from_str(body)?;
+        Ok(serde_json::from_value(value)?)
+    })
 }
 
 /// Minimal application/x-www-form-urlencoded-style percent encoding (RFC 3986 unreserved kept).
@@ -282,6 +285,19 @@ mod tests {
         let twice: Vec<Juz> = (1..=30).chain(1..=30).map(juz).collect();
         assert!(juzs.keeps(&twice) && !juzs.keeps(&twice[1..30].to_vec()));
         assert!(c.footnote_call(1).keeping() && !c.translations_call("en").keeps(&Vec::new()));
+    }
+
+    #[test]
+    fn a_words_repeated_line_number_keeps_its_last_value() {
+        let body = r#"{"verses":[{"id":1,"verse_number":1,"verse_key":"1:1","words":[{"id":1,"position":1,"char_type_name":"word","code_v2":"x","v2_page":1,"line_number":5,"page_number":1,"line_number":2,"extra":[1]}]}],"pagination":{"per_page":50,"current_page":1,"total_pages":1,"total_records":1}}"#;
+        let r: VersesResponse = parse_json(body).unwrap();
+        let w = &r.verses[0].words[0];
+        assert_eq!((w.v2_page, w.page_number, w.line_number, w.code_v2.as_deref()), (Some(1), Some(1), Some(2), Some("x")));
+        // As before: the last of a repeated key, as `serde_json::Value` keeps it.
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(serde_json::from_value::<VersesResponse>(value).unwrap(), r);
+        assert!(serde_json::from_str::<VersesResponse>(body).is_ok(), "read straight, without a `Value`");
+        assert!(parse_json::<VersesResponse>(&body.replace(r#""position":1,"#, "")).is_err());
     }
 
     #[test]

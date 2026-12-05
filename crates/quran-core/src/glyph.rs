@@ -150,7 +150,7 @@ mod tests {
     use super::*;
 
     fn word() -> Word {
-        Word { id: 1, position: 1, char_type_name: "word".into(), ..Default::default() }
+        Word { id: 1, position: 1, char_type_name: crate::api::CharType::Word, ..Default::default() }
     }
 
     fn cell(glyph: Option<&str>, text: Option<&str>) -> WordCell {

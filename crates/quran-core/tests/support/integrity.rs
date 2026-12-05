@@ -5,7 +5,7 @@
 //! returns human-readable problems prefixed with the verse key instead of failing
 //! fast, so a single live run reports *all* gaps.
 
-use quran_core::api::{Verse, Word};
+use quran_core::api::{CharType, Verse, Word};
 
 /// Total number of verses in the Quran (Hafs, Kufan count).
 pub const TOTAL_VERSES: usize = 6236;
@@ -38,7 +38,7 @@ pub fn word_tokens(text: &str) -> Vec<&str> {
 /// Words that are actual Quranic words (not the `end` ayah-number marker, nor
 /// pause/sajdah/hizb glyph entries if the API ever emits them).
 fn is_real_word(w: &Word) -> bool {
-    w.char_type_name == "word"
+    w.char_type_name == CharType::Word
 }
 
 /// Check one verse's words against itself and its verse-level `text_uthmani`.

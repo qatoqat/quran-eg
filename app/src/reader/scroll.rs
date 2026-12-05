@@ -148,7 +148,6 @@ impl Reader {
             return;
         }
         self.pending = None;
-        let location = target.location();
         // The word itself, else the first word of its verse.
         let find = |matches: &dyn Fn(&WordCell) -> bool| {
             self.blocks.iter().enumerate().find_map(|(b, block)| {
@@ -159,8 +158,8 @@ impl Reader {
                 Some((b, block.page.items.iter().position(holds)?))
             })
         };
-        let verse_key = target.verse_key();
-        let Some((index, mut item)) = find(&|c| c.location == location).or_else(|| find(&|c| c.verse_key == verse_key)) else {
+        let verse = (target.chapter, target.verse);
+        let Some((index, mut item)) = find(&|c| c.at() == target).or_else(|| find(&|c| (c.chapter, c.verse_number) == verse)) else {
             return;
         };
         if std::mem::take(&mut self.head) {
@@ -282,7 +281,7 @@ impl Reader {
                 _ => None,
             };
             if let Some(cell) = cell
-                && let Some(at) = WordRef::parse(&cell.location)
+                && let Some(at) = WordRef::parse(&cell.location())
             {
                 let page = cell.page.or(block.page.page).unwrap_or(0);
                 self.position = Some(Position { at, page, top: self.scroll < 8.0 });

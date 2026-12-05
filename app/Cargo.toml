@@ -17,6 +17,7 @@ harfrust = "0.12"
 skrifa = "0.44"
 zeno = { version = "0.3.3", default-features = false, features = ["eval", "std"] }
 wuff = "0.2.10"
+serde.workspace = true
 serde_json.workspace = true
 qcf-glyphs = { path = "../crates/qcf-glyphs" }
 # `Instant` that also exists in a browser.

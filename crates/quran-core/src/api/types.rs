@@ -38,31 +38,44 @@ pub struct ChapterResponse {
     pub chapter: Chapter,
 }
 
-/// `text`/`language_name` pair used for word translation & transliteration.
+/// A word's translation or transliteration (its `language_name`, the same for
+/// every word, is not kept).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WordText {
     #[serde(default)]
-    pub text: Option<String>,
-    #[serde(default)]
-    pub language_name: Option<String>,
+    pub text: Option<Box<str>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+/// What a [`Word`] is, from its `char_type_name`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum CharType {
+    #[default]
+    Word,
+    /// The ayah number marker.
+    End,
+    Pause,
+    Sajdah,
+    RubElHizb,
+    #[serde(other)]
+    Other,
+}
+
+/// Read by hand ([`Word::deserialize`]): the API repeats a word's `line_number`.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct Word {
     pub id: u32,
     pub position: u16,
     /// `"word"`, `"end"` (ayah number marker), `"pause"`, `"sajdah"`, `"rub-el-hizb"`.
-    pub char_type_name: String,
+    pub char_type_name: CharType,
     #[serde(default)]
-    pub text_uthmani: Option<String>,
+    pub text_uthmani: Option<Box<str>>,
     #[serde(default)]
-    pub text_indopak: Option<String>,
+    pub text_indopak: Option<Box<str>>,
     #[serde(default)]
-    pub text_imlaei: Option<String>,
+    pub text_imlaei: Option<Box<str>>,
     #[serde(default)]
-    pub text: Option<String>,
-    #[serde(default)]
-    pub audio_url: Option<String>,
+    pub text: Option<Box<str>>,
     #[serde(default)]
     pub page_number: Option<u16>,
     #[serde(default)]
@@ -73,25 +86,106 @@ pub struct Word {
     pub transliteration: Option<WordText>,
     /// `"2:255:3"` (chapter:verse:position).
     #[serde(default)]
-    pub location: Option<String>,
+    pub location: Option<Box<str>>,
     /// KFGQPC Hafs Unicode text (the fallback while/if a QCF page font is unavailable).
     #[serde(default)]
-    pub qpc_uthmani_hafs: Option<String>,
+    pub qpc_uthmani_hafs: Option<Box<str>>,
     /// QCF V1 glyph code(s) for the page font `v1_page`.
     #[serde(default)]
-    pub code_v1: Option<String>,
+    pub code_v1: Option<Box<str>>,
     /// QCF V2 glyph code(s); also used by the V4 tajweed fonts. Font file: `v2_page`.
     #[serde(default)]
-    pub code_v2: Option<String>,
+    pub code_v2: Option<Box<str>>,
     #[serde(default)]
     pub v1_page: Option<u16>,
     #[serde(default)]
     pub v2_page: Option<u16>,
 }
 
+/// A list read without the spare room its growing left (a third more, on average).
+fn exact<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Vec<T>, D::Error> {
+    let mut list = Vec::<T>::deserialize(deserializer)?;
+    list.shrink_to_fit();
+    Ok(list)
+}
+
+/// A [`Word`]'s keys, as the API names them; any other is skipped.
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum WordKey {
+    Id,
+    Position,
+    CharTypeName,
+    TextUthmani,
+    TextIndopak,
+    TextImlaei,
+    Text,
+    PageNumber,
+    LineNumber,
+    Translation,
+    Transliteration,
+    Location,
+    QpcUthmaniHafs,
+    CodeV1,
+    CodeV2,
+    V1Page,
+    V2Page,
+    #[serde(other)]
+    Other,
+}
+
+/// Like the derived reader, but a key the API sends twice (`line_number`, when
+/// `word_fields` asks for it too) keeps its last value, as `JSON.parse` does,
+/// where the derived reader would reject the answer.
+impl<'de> Deserialize<'de> for Word {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = Word;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a word")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Word, A::Error> {
+                let (mut id, mut position, mut char_type_name) = (None, None, None);
+                let mut w = Word::default();
+                while let Some(key) = map.next_key()? {
+                    match key {
+                        WordKey::Id => id = Some(map.next_value()?),
+                        WordKey::Position => position = Some(map.next_value()?),
+                        WordKey::CharTypeName => char_type_name = Some(map.next_value()?),
+                        WordKey::TextUthmani => w.text_uthmani = map.next_value()?,
+                        WordKey::TextIndopak => w.text_indopak = map.next_value()?,
+                        WordKey::TextImlaei => w.text_imlaei = map.next_value()?,
+                        WordKey::Text => w.text = map.next_value()?,
+                        WordKey::PageNumber => w.page_number = map.next_value()?,
+                        WordKey::LineNumber => w.line_number = map.next_value()?,
+                        WordKey::Translation => w.translation = map.next_value()?,
+                        WordKey::Transliteration => w.transliteration = map.next_value()?,
+                        WordKey::Location => w.location = map.next_value()?,
+                        WordKey::QpcUthmaniHafs => w.qpc_uthmani_hafs = map.next_value()?,
+                        WordKey::CodeV1 => w.code_v1 = map.next_value()?,
+                        WordKey::CodeV2 => w.code_v2 = map.next_value()?,
+                        WordKey::V1Page => w.v1_page = map.next_value()?,
+                        WordKey::V2Page => w.v2_page = map.next_value()?,
+                        WordKey::Other => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                use serde::de::Error;
+                w.id = id.ok_or_else(|| A::Error::missing_field("id"))?;
+                w.position = position.ok_or_else(|| A::Error::missing_field("position"))?;
+                w.char_type_name = char_type_name.ok_or_else(|| A::Error::missing_field("char_type_name"))?;
+                Ok(w)
+            }
+        }
+        deserializer.deserialize_map(Visit)
+    }
+}
+
 impl Word {
     pub fn is_end_marker(&self) -> bool {
-        self.char_type_name == "end"
+        self.char_type_name == CharType::End
     }
 }
 
@@ -104,8 +198,6 @@ pub struct Translation {
     pub text: String,
     #[serde(default)]
     pub resource_name: Option<String>,
-    #[serde(default)]
-    pub language_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134,9 +226,9 @@ pub struct Verse {
     /// (the API has this per verse only, not per word).
     #[serde(default)]
     pub qpc_uthmani_hafs: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "exact")]
     pub words: Vec<Word>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "exact")]
     pub translations: Vec<Translation>,
 }
 
@@ -159,6 +251,7 @@ pub struct Pagination {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VersesResponse {
+    #[serde(deserialize_with = "exact")]
     pub verses: Vec<Verse>,
     /// Required on purpose: a response without pagination must fail loudly rather
     /// than look like "everything loaded" and silently cut a juz/page short.
