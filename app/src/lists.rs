@@ -70,11 +70,11 @@ fn status(ui: &mut Ui, env: &Env<'_>, loading: bool, error: Option<&str>, what: 
     retry
 }
 
-/// Cards in rows of equal columns, right to left as the mushaf reads; `card` paints one into its
-/// rectangle and `height` says how tall each one is.
-fn grid(ui: &mut Ui, count: usize, height: impl Fn(usize) -> f32, mut card: impl FnMut(&mut Ui, usize, Rect)) {
+/// Cards in rows of equal columns (at most `most`), right to left as the mushaf reads; `card` paints one
+/// into its rectangle and `height` says how tall each one is.
+fn grid(ui: &mut Ui, count: usize, most: usize, height: impl Fn(usize) -> f32, mut card: impl FnMut(&mut Ui, usize, Rect)) {
     let width = ui.available_width();
-    let columns = (((width + GAP) / (CARD_MIN + GAP)).floor() as usize).max(1);
+    let columns = (((width + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(1, most.max(1));
     let card_width = (width - GAP * (columns - 1) as f32) / columns as f32;
     for row in 0..count.div_ceil(columns) {
         let items = row * columns..((row + 1) * columns).min(count);
@@ -170,7 +170,7 @@ impl Lists {
                 if let Some(title) = title {
                     heading(ui, env, &title);
                 }
-                grid(ui, members.len(), |_| 62.0, |ui, i, rect| {
+                grid(ui, members.len(), usize::MAX, |_| 62.0, |ui, i, rect| {
                     let chapter = members[i];
                     let response = ui.interact(rect, ui.scope_id().with(("surah", chapter.id)), Sense::click());
                     surah_card(ui, env, rect, chapter, names, response.hovered());
@@ -187,9 +187,10 @@ impl Lists {
 /// A group's title, small and capitalised like the search results' groups, at the right like the cards' first column.
 fn heading(ui: &mut Ui, env: &Env<'_>, title: &str) {
     ui.add_space(6.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.label(egui::RichText::new(title.to_uppercase()).size(12.0).color(env.colors.muted));
-    });
+    // Painted into a row of its own height: a right-to-left layout here would take all the height left.
+    let text = ui.painter().layout_no_wrap(title.to_uppercase(), FontId::proportional(12.0), env.colors.muted);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
+    ui.painter().galley(pos2(row.right() - text.size().x, row.top()), text, env.colors.muted);
     ui.add_space(8.0);
 }
 
@@ -280,7 +281,8 @@ impl Lists {
                     continue;
                 }
                 heading(ui, env, &juz_run(from, to));
-                grid(ui, members.len(), |_| height, |ui, k, rect| {
+                // Two columns at most: a wide tile shows more of the verse.
+                grid(ui, members.len(), 2, |_| height, |ui, k, rect| {
                     if let Some(go) = juz_card(ui, env, starts, rect, &env.juzs[members[k]], size) {
                         open = Some(go);
                     }
