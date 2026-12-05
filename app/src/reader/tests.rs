@@ -205,6 +205,52 @@ fn pages_far_from_the_viewport_hold_nothing_and_the_position_follows() {
     assert_eq!(bench.reader.position.unwrap().at, at);
 }
 
+/// Frames until `done` holds (the fonts load and the sheets draw on workers).
+fn frames_until(bench: &mut Bench, done: impl Fn(&Bench) -> bool) -> bool {
+    for _ in 0..1000 {
+        bench.frame(Vec::new());
+        if done(bench) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn a_page_font_is_let_go_once_its_sheet_is_drawn_and_had_again_to_draw_anew() {
+    // Any V4 page font serves (its glyphs are not these words'): the fixture of the glyph crate, if fetched.
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/qcf-glyphs/tests/fixtures/v4_colr_p1.woff2");
+    let Ok(font) = std::fs::read(&fixture) else {
+        eprintln!("skipped: no {} (see its fetch.sh)", fixture.display());
+        return;
+    };
+    let cache = std::env::temp_dir().join(format!("quran-eg-let-go-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let set = quran_core::fonts::FontSet::V4Colr;
+    for page in 1..=6 {
+        std::fs::write(cache.join(quran_core::fonts::cache_name(&set.path(page))), &font).unwrap();
+    }
+    let mut bench = Bench::new(sixty_verses());
+    bench.fonts = FontStore::new(&bench.ctx, Vec::new(), Some(cache.clone()));
+    let drawn_with = |palette| {
+        move |b: &Bench| {
+            let sheets: Vec<_> = b.reader.blocks.iter().filter_map(|b| b.sheet.as_ref()).collect();
+            !sheets.is_empty() && sheets.iter().all(|s| s.spec.fonts[0] && s.spec.palette == palette) && b.reader.blocks.iter().all(|b| b.job.is_none())
+        }
+    };
+    assert!(frames_until(&mut bench, drawn_with(crate::glyphs::Palette::Light)));
+    bench.frames(2);
+    // Drawn: only page 1's font (every Bismillah) is kept.
+    assert_eq!(bench.fonts.loaded_pages(), 1);
+    // A new palette: the fonts come back to draw it, and go again.
+    bench.colors.glyphs = crate::glyphs::Palette::Dark;
+    assert!(frames_until(&mut bench, drawn_with(crate::glyphs::Palette::Dark)));
+    bench.frames(2);
+    assert_eq!(bench.fonts.loaded_pages(), 1);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
 #[test]
 fn opening_at_a_position_puts_its_line_at_the_top() {
     let mut bench = Bench::new(sixty_verses());

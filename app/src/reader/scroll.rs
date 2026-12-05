@@ -215,8 +215,18 @@ impl Reader {
     /// Start drawing block `i`'s sheet if the one it has isn't what is wanted now.
     fn request_sheet(&mut self, i: usize, ctx: &egui::Context, env: &mut Env<'_>, set: FontSet, now: f64) {
         let block = &mut self.blocks[i];
-        let page_font = block.page.page.and_then(|p| env.fonts.page(set, p));
-        let first_font = if block.has_bismillah() { env.fonts.page(set, 1) } else { None };
+        // A page font is let go once its page's sheet is drawn with it (see `release_far`), and had
+        // again only to draw that sheet anew: until then the sheet counts it as there.
+        let had = block.sheet.as_ref().filter(|s| s.spec.set == set).map_or([false; 2], |s| [s.spec.fonts[0], s.spec.fonts[1]]);
+        let wanted = [block.page.page, block.has_bismillah().then_some(1)];
+        let mut fonts = [None, None];
+        let mut there = [false; 2];
+        for k in 0..2 {
+            let Some(page) = wanted[k] else { continue };
+            let kept = had[k] && !env.fonts.page_failed(set, page);
+            fonts[k] = if kept { env.fonts.loaded_page(set, page) } else { env.fonts.page(set, page) };
+            there[k] = fonts[k].is_some() || kept;
+        }
         let fallback = env.fonts.fallback();
         let has_banner = block.page.items.iter().any(|i| matches!(i, Item::SurahHeader { .. }));
         let ornaments = if has_banner { env.fonts.ornaments() } else { None };
@@ -225,7 +235,7 @@ impl Reader {
             // A single-colour font has no palettes: the theme tints it when drawn.
             palette: if set.coloured() { env.colors.glyphs } else { Palette::Light },
             set,
-            fonts: [page_font.is_some(), first_font.is_some(), fallback.is_some(), ornaments.is_some()],
+            fonts: [there[0], there[1], fallback.is_some(), ornaments.is_some()],
             content: blocks::content_stamp(block, env.chapters, env.bismillah),
             // (A single-colour font has nothing to make more vivid.)
             glow: if set.coloured() && env.settings.pointer.enabled { env.settings.pointer.glow.min(10) } else { 0 },
@@ -241,6 +251,16 @@ impl Reader {
             ctx.request_repaint_after_secs(RESIZE_SETTLE as f32);
             return;
         }
+        // A font let go is loaded again first (from the disk cache: a few ms), the old sheet shown meanwhile.
+        for k in 0..2 {
+            if there[k] && fonts[k].is_none() {
+                fonts[k] = wanted[k].and_then(|page| env.fonts.page(set, page));
+                if fonts[k].is_none() {
+                    return;
+                }
+            }
+        }
+        let [page_font, first_font] = fonts;
         // What was being drawn for it is out of date.
         block.cancel_job();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -290,7 +310,10 @@ impl Reader {
         }
     }
 
-    /// Free the sheets, placements and fonts of pages far from the viewport.
+    /// Free the sheets, placements and fonts of pages far from the viewport: a
+    /// quarter of a view outside what `place_near` keeps drawn, so a page
+    /// scrolled back to is drawn again (a few ms on a worker) rather than kept.
+    /// A page font goes as soon as its sheet is drawn with it.
     pub(super) fn release_far(&mut self, env: &mut Env<'_>, view: f32) {
         let view_top = self.scroll - self.top_height;
         let set = FontSet::of(env.settings.mushaf_font);
@@ -299,9 +322,10 @@ impl Reader {
         let mut top = 0.0;
         for block in &mut self.blocks {
             let bottom = top + block.height;
-            if bottom < view_top - 2.5 * view || top > view_top + 3.5 * view {
+            if bottom < view_top - 1.25 * view || top > view_top + 2.25 * view {
                 block.release();
-            } else {
+            } else if block.job.is_some() || !block.sheet.as_ref().is_some_and(|s| s.spec.set == set && s.spec.fonts[0]) {
+                // Its font is still to be drawn with; once in the sheet it is let go.
                 keep.extend(block.page.page);
             }
             top = bottom;

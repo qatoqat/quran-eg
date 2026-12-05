@@ -155,6 +155,14 @@ impl FontStore {
         }
     }
 
+    /// The font of a page if it is loaded, without asking for it.
+    pub fn loaded_page(&self, set: FontSet, page: u16) -> Option<Arc<dyn PageGlyphs>> {
+        match self.pages.get(&(set, page)) {
+            Some(Status::Ready(font)) => Some(font.clone()),
+            _ => None,
+        }
+    }
+
     /// Loading this page's font was tried and failed (its words stay text).
     pub fn page_failed(&self, set: FontSet, page: u16) -> bool {
         matches!(self.pages.get(&(set, page)), Some(Status::Failed))
