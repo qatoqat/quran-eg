@@ -1,13 +1,22 @@
 //! The replay's sound: a recording played through the default output with cpal, silent until the replay's listener
 //! has joined (`Cue::go`), then from its first sample, the first callback saying when that sample is heard (the
-//! output's latency on from now) so that the listener's feed starts with it. The recording is read and the stream
-//! opened on a thread of the sound's own, which holds the stream until the sound is dropped.
+//! output's latency on from now) so that the listener's feed starts with it. The stream is opened on a thread of the
+//! sound's own, which holds it until the sound is dropped and meanwhile reads the recording from its file a little
+//! ahead of the output (about `AHEAD` s of it in memory, not the whole of it: 5.8 MB a minute at 48 kHz).
 
+use std::collections::VecDeque;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use crate::recorder::WavReader;
+
+/// Seconds of the recording read ahead of the output, and how often they are topped up.
+const AHEAD: u32 = 1;
+const TOP_UP: Duration = Duration::from_millis(100);
 
 /// How far the sound is: shared by its thread, its callback, the replay's link and the app.
 pub struct Cue {
@@ -95,7 +104,7 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Reads `wav` and opens the output on a thread, silent until the cue's `go`.
+    /// Opens `wav` and the output on a thread, silent until the cue's `go`.
     pub fn start(wav: PathBuf) -> Result<Sound, String> {
         let cue = Arc::new(Cue::new());
         let (stop, stopped) = channel::<()>();
@@ -103,9 +112,13 @@ impl Sound {
         std::thread::Builder::new()
             .name("replay-sound".into())
             .spawn(move || match open(&wav, &shared) {
-                Ok(stream) => {
-                    // Nothing is sent: this returns when the sound is dropped.
-                    let _ = stopped.recv();
+                Ok((stream, mut reader, ahead)) => {
+                    // Nothing is sent: this ends when the sound is dropped.
+                    while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(TOP_UP) {
+                        if let Err(e) = top_up(&mut reader, &ahead) {
+                            shared.fail(format!("{}: {e}", wav.display()));
+                        }
+                    }
                     drop(stream);
                 }
                 Err(e) => shared.fail(e),
@@ -115,14 +128,19 @@ impl Sound {
     }
 }
 
-/// The recording's samples and rate, then the default output open and playing silence.
-fn open(wav: &Path, cue: &Arc<Cue>) -> Result<cpal::Stream, String> {
+/// The output playing, the recording being read and what of it has been read.
+type Opened = (cpal::Stream, WavReader<File>, Arc<Mutex<Ahead>>);
+
+/// The recording opened and its first `AHEAD` s read, then the default output open and playing silence.
+fn open(wav: &Path, cue: &Arc<Cue>) -> Result<Opened, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    let bytes = std::fs::read(wav).map_err(|e| format!("{}: {e}", wav.display()))?;
-    let (samples, rate) = crate::recorder::read_wav(&bytes).ok_or_else(|| format!("{}: not a recording this app made", wav.display()))?;
-    drop(bytes);
+    let file = File::open(wav).map_err(|e| format!("{}: {e}", wav.display()))?;
+    let mut reader = WavReader::new(file).ok_or_else(|| format!("{}: not a recording this app made", wav.display()))?;
+    let rate = reader.rate;
+    let ahead = Arc::new(Mutex::new(Ahead { samples: VecDeque::with_capacity((AHEAD * rate) as usize), first: 0, end: false }));
+    top_up(&mut reader, &ahead).map_err(|e| format!("{}: {e}", wav.display()))?;
     cue.rate.store(rate, Ordering::Relaxed);
-    cue.length.store(samples.len() as u64, Ordering::Relaxed);
+    cue.length.store(reader.len, Ordering::Relaxed);
     let dev = cpal::default_host().default_output_device().ok_or("no sound output found")?;
     let default = dev.default_output_config().map_err(|e| format!("sound output: {e}"))?;
     let channels = default.channels();
@@ -135,44 +153,86 @@ fn open(wav: &Path, cue: &Arc<Cue>) -> Result<cpal::Stream, String> {
         let cue = cue.clone();
         move |e: cpal::Error| cue.fail(format!("sound output: {e}"))
     };
-    let (ch, shared) = (usize::from(channels), cue.clone());
+    let (ch, shared, from) = (usize::from(channels), cue.clone(), ahead.clone());
     let stream = match default.sample_format() {
-        cpal::SampleFormat::I16 => dev.build_output_stream(config, feed::<i16>(samples, step, ch, shared), errors, None),
-        _ => dev.build_output_stream(config, feed::<f32>(samples, step, ch, shared), errors, None),
+        cpal::SampleFormat::I16 => dev.build_output_stream(config, feed::<i16>(from, step, ch, shared), errors, None),
+        _ => dev.build_output_stream(config, feed::<f32>(from, step, ch, shared), errors, None),
     }
     .map_err(|e| format!("sound output: {e}"))?;
     stream.play().map_err(|e| format!("sound output: {e}"))?;
     cue.ready.store(true, Ordering::Release);
-    Ok(stream)
+    Ok((stream, reader, ahead))
+}
+
+/// The recording's samples read and not played yet.
+struct Ahead {
+    samples: VecDeque<i16>,
+    /// The number in the recording of `samples`' first.
+    first: u64,
+    /// The rest of the recording is in `samples` (or was, and has been played).
+    end: bool,
+}
+
+impl Ahead {
+    /// The recording at `at` (in samples, never less than the last call's), between its two nearest samples; silence
+    /// past its end; `None` if it is not read yet. The samples before `at` go.
+    fn sample(&mut self, at: f64) -> Option<f32> {
+        let i = at as u64;
+        let gone = (i.saturating_sub(self.first) as usize).min(self.samples.len());
+        self.samples.drain(..gone);
+        self.first += gone as u64;
+        let f = (at - i as f64) as f32;
+        let between = |a: i16, b: i16| (f32::from(a) + (f32::from(b) - f32::from(a)) * f) / 32768.0;
+        match (self.samples.front(), self.samples.get(1)) {
+            (Some(&a), Some(&b)) => Some(between(a, b)),
+            (Some(&a), None) if self.end => Some(between(a, a)),
+            (None, _) if self.end => Some(0.0),
+            _ => None,
+        }
+    }
+}
+
+/// Reads the recording on until `AHEAD` s of it are waiting for the output.
+fn top_up(reader: &mut WavReader<File>, ahead: &Mutex<Ahead>) -> std::io::Result<()> {
+    let room = |a: &Ahead| ((AHEAD * reader.rate) as usize).saturating_sub(a.samples.len());
+    let want = match ahead.lock() {
+        Ok(a) if !a.end => room(&a),
+        _ => return Ok(()),
+    };
+    // Read outside the lock, so the output's callback never waits on the disk.
+    let mut block = Vec::with_capacity(want);
+    let read = reader.read(want, &mut block);
+    if let Ok(mut a) = ahead.lock() {
+        a.samples.extend(block);
+        // Past the end, or past what could be read: what there is plays out.
+        a.end = read.is_err() || reader.left() == 0;
+    }
+    read.map(drop)
 }
 
 /// The data callback: silence until the cue's `go`, then the recording, `step` of its samples a frame, on every channel.
-fn feed<T: cpal::SizedSample + cpal::FromSample<f32>>(samples: Vec<i16>, step: f64, channels: usize, cue: Arc<Cue>) -> impl FnMut(&mut [T], &cpal::OutputCallbackInfo) + Send + 'static {
+fn feed<T: cpal::SizedSample + cpal::FromSample<f32>>(ahead: Arc<Mutex<Ahead>>, step: f64, channels: usize, cue: Arc<Cue>) -> impl FnMut(&mut [T], &cpal::OutputCallbackInfo) + Send + 'static {
     let mut at = 0.0f64;
     move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
-        if !cue.playing() {
+        let Some(mut ahead) = cue.playing().then(|| ahead.lock().ok()).flatten() else {
             out.fill(T::EQUILIBRIUM);
             return;
-        }
+        };
         if at == 0.0 && !out.is_empty() {
             let t = info.timestamp();
             cue.heard_at(Instant::now() + t.playback.duration_since(t.callback));
         }
         for frame in out.chunks_mut(channels) {
-            frame.fill(T::from_sample(sample(&samples, at)));
+            // Not read yet (the disk was slow): silence, and the recording waits.
+            let Some(v) = ahead.sample(at) else {
+                frame.fill(T::EQUILIBRIUM);
+                continue;
+            };
+            frame.fill(T::from_sample(v));
             at += step;
         }
-        cue.played.store((at as u64).min(samples.len() as u64), Ordering::Relaxed);
+        cue.played.store((at as u64).min(cue.length.load(Ordering::Relaxed)), Ordering::Relaxed);
     }
-}
-
-/// The recording at `at` (in samples), between its two nearest samples; silence past its end.
-fn sample(samples: &[i16], at: f64) -> f32 {
-    let i = at as usize;
-    let Some(&a) = samples.get(i) else { return 0.0 };
-    let b = samples.get(i + 1).copied().unwrap_or(a);
-    let f = (at - i as f64) as f32;
-    (f32::from(a) + (f32::from(b) - f32::from(a)) * f) / 32768.0
 }
 
 #[cfg(test)]
@@ -181,9 +241,41 @@ mod tests {
 
     #[test]
     fn samples_are_read_between_their_neighbours_and_end_in_silence() {
-        let s = [0, 16384, -16384];
-        assert_eq!((sample(&s, 0.0), sample(&s, 1.0), sample(&s, 0.5)), (0.0, 0.5, 0.25));
-        assert_eq!((sample(&s, 2.0), sample(&s, 2.5), sample(&s, 3.0)), (-0.5, -0.5, 0.0));
+        let mut s = Ahead { samples: VecDeque::from([0, 16384, -16384]), first: 0, end: false };
+        assert_eq!((s.sample(0.0), s.sample(0.5), s.sample(1.0)), (Some(0.0), Some(0.25), Some(0.5)));
+        assert_eq!(s.sample(2.0), None, "the next sample is not read yet");
+        assert_eq!(s.samples, [-16384], "the ones played went");
+        s.samples.push_back(16384);
+        assert_eq!((s.sample(2.0), s.sample(2.5)), (Some(-0.5), Some(0.0)));
+        assert_eq!(s.sample(3.5), None);
+        s.end = true;
+        assert_eq!((s.sample(3.5), s.sample(4.0), s.sample(9.0)), (Some(0.5), Some(0.0), Some(0.0)));
+    }
+
+    #[test]
+    fn a_recording_is_topped_up_from_its_file() {
+        let path = std::env::temp_dir().join(format!("quran-eg-sound-{}.wav", std::process::id()));
+        // A synthetic tone, 2.5 s at 8 kHz.
+        let tone: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.05).sin() * 0.8).collect();
+        std::fs::write(&path, crate::recorder::wav_bytes(&tone, 8000)).unwrap();
+        let mut reader = WavReader::new(File::open(&path).unwrap()).unwrap();
+        let ahead = Mutex::new(Ahead { samples: VecDeque::new(), first: 0, end: false });
+        top_up(&mut reader, &ahead).unwrap();
+        assert_eq!((ahead.lock().unwrap().samples.len(), reader.len), (8000, 20_000), "a second ahead");
+        let mut heard = Vec::new();
+        for at in 0..20_000 {
+            let v = ahead.lock().unwrap().sample(f64::from(at));
+            let v = v.or_else(|| {
+                top_up(&mut reader, &ahead).unwrap();
+                ahead.lock().unwrap().sample(f64::from(at))
+            });
+            heard.push(v.unwrap());
+            assert!(ahead.lock().unwrap().samples.len() <= 8000);
+        }
+        let (wav, _) = crate::recorder::read_wav(&crate::recorder::wav_bytes(&tone, 8000)).unwrap();
+        assert_eq!(heard, wav.iter().map(|&v| f32::from(v) / 32768.0).collect::<Vec<_>>());
+        assert!(ahead.lock().unwrap().end);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

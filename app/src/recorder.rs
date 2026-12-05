@@ -5,7 +5,7 @@
 //! so the audio can be aligned to it without a model having to find the place first. Files go to
 //! `~/.local/share/quran-eg/recordings/`.
 
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -239,37 +239,84 @@ fn wav_header(n: u32, rate: u32) -> [u8; 44] {
 }
 
 /// A 16-bit PCM WAV, as `wav_bytes` writes it (more channels than one are mixed): its samples and rate.
+#[cfg(test)]
 pub fn read_wav(bytes: &[u8]) -> Option<(Vec<i16>, u32)> {
-    if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
-        return None;
-    }
-    let (mut at, mut format) = (12, None);
-    while let Some(head) = bytes.get(at..at + 8) {
-        let size = u32::from_le_bytes(head[4..8].try_into().ok()?) as usize;
-        // A data chunk cut short (a recording stopped while it was written) is read as far as it goes.
-        let body = &bytes[at + 8..(at + 8).saturating_add(size).min(bytes.len())];
-        match &head[..4] {
-            b"fmt " if body.len() >= 16 => {
-                let word = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
-                let rate = u32::from_le_bytes(body[4..8].try_into().ok()?);
-                if word(0) != 1 || word(14) != 16 || word(2) == 0 || rate == 0 {
-                    return None;
-                }
-                format = Some((usize::from(word(2)), rate));
-            }
-            b"data" => {
-                let (channels, rate) = format?;
-                let mix = |frame: &[u8]| {
-                    let sum: i32 = frame.as_chunks::<2>().0.iter().map(|s| i32::from(i16::from_le_bytes(*s))).sum();
-                    (sum / channels as i32) as i16
-                };
-                return Some((body.chunks_exact(2 * channels).map(mix).collect(), rate));
-            }
-            _ => {}
+    let mut wav = WavReader::new(std::io::Cursor::new(bytes))?;
+    let mut samples = Vec::new();
+    wav.read(usize::MAX, &mut samples).ok()?;
+    Some((samples, wav.rate))
+}
+
+/// A 16-bit PCM WAV, as `wav_bytes` writes it, read a block at a time (more channels than one are mixed).
+pub struct WavReader<R> {
+    from: R,
+    channels: usize,
+    pub rate: u32,
+    /// Its length and how many of its samples are still to be read.
+    pub len: u64,
+    left: u64,
+    bytes: Vec<u8>,
+}
+
+impl<R: Read + Seek> WavReader<R> {
+    /// The WAV's format read from its start, `from` left at its first sample; `None` if it is not one this app made.
+    pub fn new(mut from: R) -> Option<WavReader<R>> {
+        let mut head = [0u8; 12];
+        from.read_exact(&mut head).ok()?;
+        if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
+            return None;
         }
-        at = at.checked_add(8 + size + (size & 1))?;
+        let mut format = None;
+        loop {
+            let mut head = [0u8; 8];
+            from.read_exact(&mut head).ok()?;
+            let size = u64::from(u32::from_le_bytes(head[4..8].try_into().ok()?));
+            match &head[..4] {
+                b"fmt " if (16..=1024).contains(&size) => {
+                    let mut body = vec![0u8; size as usize + (size & 1) as usize];
+                    from.read_exact(&mut body).ok()?;
+                    let word = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
+                    let rate = u32::from_le_bytes(body[4..8].try_into().ok()?);
+                    if word(0) != 1 || word(14) != 16 || word(2) == 0 || rate == 0 {
+                        return None;
+                    }
+                    format = Some((usize::from(word(2)), rate));
+                }
+                b"data" => {
+                    let (channels, rate) = format?;
+                    // A data chunk cut short (a recording stopped while it was written) is read as far as it goes.
+                    let start = from.stream_position().ok()?;
+                    let end = from.seek(SeekFrom::End(0)).ok()?;
+                    from.seek(SeekFrom::Start(start)).ok()?;
+                    let len = size.min(end.saturating_sub(start)) / (2 * channels as u64);
+                    return Some(WavReader { from, channels, rate, len, left: len, bytes: Vec::new() });
+                }
+                _ => {
+                    from.seek(SeekFrom::Current((size + (size & 1)) as i64)).ok()?;
+                }
+            }
+        }
     }
-    None
+
+    /// How many samples are still to be read.
+    pub fn left(&self) -> u64 {
+        self.left
+    }
+
+    /// Reads up to `most` samples more onto `to`; returns how many (0 at the end).
+    pub fn read(&mut self, most: usize, to: &mut impl Extend<i16>) -> std::io::Result<usize> {
+        let n = self.left.min(most as u64) as usize;
+        self.bytes.resize(n * 2 * self.channels, 0);
+        self.from.read_exact(&mut self.bytes)?;
+        let channels = self.channels;
+        let mix = |frame: &[u8]| {
+            let sum: i32 = frame.as_chunks::<2>().0.iter().map(|s| i32::from(i16::from_le_bytes(*s))).sum();
+            (sum / channels as i32) as i16
+        };
+        to.extend(self.bytes.chunks_exact(2 * channels).map(mix));
+        self.left -= n as u64;
+        Ok(n)
+    }
 }
 
 /// Seconds rounded to hundredths (in f64, so the JSON reads 12.35, not 12.350000381).
