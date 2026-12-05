@@ -619,11 +619,11 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
     }
     // The first is ready, the second still waits for its sheet: neither is shown.
     bench.reader.blocks[0].bare = true;
-    bench.reader.reveal(1.0, view, true);
+    bench.reader.reveal(1.0, view, true, false);
     assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
     // Both ready, but the scale they share still changing: not yet.
     bench.reader.blocks[1].bare = true;
-    bench.reader.reveal(1.1, view, false);
+    bench.reader.reveal(1.1, view, false, false);
     assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
     // Nothing in view shown yet: the page below, being drawn, may change the scale too: waited for.
     let spec = super::blocks::Spec {
@@ -635,10 +635,10 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
         glow: 0,
     };
     bench.reader.blocks[2].job = Some((spec, Default::default()));
-    bench.reader.reveal(1.15, view, true);
+    bench.reader.reveal(1.15, view, true, false);
     assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
     bench.reader.blocks[2].job = None;
-    bench.reader.reveal(1.2, view, true);
+    bench.reader.reveal(1.2, view, true, false);
     assert_eq!(bench.reader.blocks.iter().map(|b| b.shown).collect::<Vec<_>>()[..2], [Some(1.2), Some(1.2)]);
     // A page out of view is shown as soon as it is ready, whatever those in view wait for.
     let far = bench.reader.blocks.len() - 1;
@@ -647,7 +647,10 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
     let placed = bench.reader.blocks[1].placed.take();
     let block = &mut bench.reader.blocks[far];
     (block.bare, block.placed) = (true, placed);
-    bench.reader.reveal(2.0, view, true);
+    // (But not the last page while more verses are coming: they would change its last lines.)
+    bench.reader.reveal(1.9, view, true, true);
+    assert_eq!((bench.reader.blocks[0].shown, bench.reader.blocks[far].shown), (None, None));
+    bench.reader.reveal(2.0, view, true, false);
     assert_eq!((bench.reader.blocks[0].shown, bench.reader.blocks[far].shown), (None, Some(2.0)));
 
     // Fading in: from nothing to whole over FADE_IN, fast at first.

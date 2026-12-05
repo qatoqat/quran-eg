@@ -64,6 +64,11 @@ impl Pace {
         (self.hold > now).then_some(self.hold - now)
     }
 
+    /// How far the view goes in `secs` seconds at its speed, down (0 going up).
+    pub fn ahead(&self, secs: f32) -> f32 {
+        self.velocity.max(0.0) * secs
+    }
+
     /// How far (points) the pages drawn are shifted the way the view goes: down positive.
     pub fn lead(&self, view: f32) -> f32 {
         (self.velocity * LEAD).clamp(-0.5 * view, 0.5 * view)
@@ -328,20 +333,25 @@ impl Reader {
     /// Show the pages that are ready to be shown: laid out, with their sheet (or none to come). Those in view
     /// appear together, once the scale they share has settled (`stable`), so none is shown at a size about to
     /// change; when none is in view yet (the view opened, or a jump), also once the pages near it being drawn are,
-    /// as they may change the scale too. Each fades in from when it is shown (see `fade_in`).
-    pub(super) fn reveal(&mut self, now: f64, view: f32, stable: bool) {
+    /// as they may change the scale too. Each fades in from when it is shown (see `fade_in`). The last page, while
+    /// more verses are coming (`growing`), is not shown: its next words would change its last lines.
+    pub(super) fn reveal(&mut self, now: f64, view: f32, stable: bool, growing: bool) {
         if !stable {
             return;
         }
         let view_top = self.scroll - self.top_height;
         let (from, to) = near(view_top, view, self.pace.lead(view));
         let (mut top, mut in_view, mut waiting, mut seen, mut drawing) = (0.0, Vec::new(), false, false, false);
+        let last = self.blocks.len().saturating_sub(1);
         for (i, block) in self.blocks.iter_mut().enumerate() {
             let (block_top, bottom) = (top, top + block.height);
             top = bottom;
             let visible = bottom > view_top && block_top < view_top + view;
             if block.shown.is_some() {
                 seen |= visible;
+                continue;
+            }
+            if growing && i == last {
                 continue;
             }
             let ready = block.placed.is_some() && (block.sheet.is_some() || block.bare);

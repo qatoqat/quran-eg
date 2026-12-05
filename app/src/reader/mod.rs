@@ -509,7 +509,8 @@ impl Reader {
         if !stable {
             ctx.request_repaint();
         }
-        self.reveal(ctx.input(|i| i.time), view, stable);
+        let growing = !self.feed.complete() && self.error.is_none();
+        self.reveal(ctx.input(|i| i.time), view, stable, growing);
 
         let mut open = None;
         let space = Space { area, column };
@@ -539,7 +540,8 @@ impl Reader {
         }
         self.report(&ctx, env);
         // Load the next verses before the reader reaches the end of what is there.
-        if self.scroll + view * 2.5 > total && self.error.is_none() && self.pending.is_none() {
+        // (Scrolling fast, as far ahead again as the view goes in three seconds.)
+        if self.scroll + view * 2.5 + self.pace.ahead(3.0) > total && self.error.is_none() && self.pending.is_none() {
             self.load_more(&ctx, env.client);
         }
         open
