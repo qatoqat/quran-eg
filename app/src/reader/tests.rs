@@ -559,12 +559,18 @@ fn pages_flying_past_are_not_drawn_until_the_view_slows_down() {
     let lead = pace.lead(800.0);
     assert!((lead - 180.0).abs() < 5.0, "{lead}");
     assert_eq!(near(1000.0, 800.0, lead), (200.0 + lead, 2600.0 + lead), "a view above and two below, moved on");
-    // A fling (12000 points a second): nothing drawn while it lasts...
+    // Frames coming unevenly (one at once after another, the steps as even as ever): still reading speed.
     let mut now = 59.0 * frame;
-    for _ in 0..30 {
+    for k in 0..60 {
+        now += if k % 2 == 0 { 0.0005 } else { 2.0 * frame - 0.0005 };
+        travel += 10.0;
+        assert!(pace.update(now, travel, limit), "frame {k}");
+    }
+    // A fling (12000 points a second): nothing drawn while it lasts (once measured, a few frames in)...
+    for k in 0..30 {
         now += frame;
         travel += 200.0;
-        assert!(!pace.update(now, travel, limit));
+        assert!(!pace.update(now, travel, limit) || k < 3, "frame {k}");
     }
     assert_eq!(pace.lead(800.0), 400.0, "at most half a view ahead");
     // ...nor until it has settled a moment, the view at rest; then drawn.

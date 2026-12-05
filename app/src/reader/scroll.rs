@@ -26,6 +26,8 @@ const SETTLE: f64 = 0.12;
 const LEAD: f32 = 0.3;
 /// How soon (seconds) the smoothed speed follows the scroll.
 const SMOOTH: f32 = 0.1;
+/// The speed is measured over at least this long (seconds).
+const WINDOW: f32 = 0.05;
 
 /// How fast the reader scrolls the view: pages flying past are not drawn, and pages are drawn ahead the way it goes.
 #[derive(Default)]
@@ -42,20 +44,25 @@ impl Pace {
     /// Take in how far the reader has moved the view by `now`. Whether pages may be drawn: not while it moves faster
     /// than `limit` points a second (a jump counts), nor for [`SETTLE`] after.
     pub fn update(&mut self, now: f64, travel: f32, limit: f32) -> bool {
-        if let Some((then, was)) = self.last {
-            let dt = (now - then) as f32;
-            let speed = if dt > 0.0 { (travel - was) / dt } else if travel != was { f32::INFINITY } else { 0.0 };
+        let Some((then, was)) = self.last else {
+            self.last = Some((now, travel));
+            return now >= self.hold;
+        };
+        let (dt, moved) = ((now - then) as f32, travel - was);
+        if moved.abs() > limit * FLYING {
+            // A page or more at once: a jump.
+            self.hold = now + SETTLE;
+            self.last = Some((now, travel));
+        } else if dt >= WINDOW {
+            // (Measured over a few frames: one frame's time is too uneven to divide by.)
+            let speed = moved / dt;
             if speed.abs() > limit {
                 self.hold = now + SETTLE;
             }
-            // (At rest it is at rest: no frame may come to let a smoothed speed die down.)
-            if speed == 0.0 {
-                self.velocity = 0.0;
-            } else if dt > 0.0 {
-                self.velocity += (speed - self.velocity) * (1.0 - (-dt / SMOOTH).exp());
-            }
+            // At rest it is at rest: no frame may come to let a smoothed speed die down.
+            self.velocity = if speed == 0.0 { 0.0 } else { self.velocity + (speed - self.velocity) * (1.0 - (-dt / SMOOTH).exp()) };
+            self.last = Some((now, travel));
         }
-        self.last = Some((now, travel));
         now >= self.hold
     }
 
@@ -278,8 +285,9 @@ impl Reader {
 
         let set = FontSet::of(env.settings.mushaf_font);
         let now = ctx.input(|i| i.time);
-        // Flying past pages faster than one in FLYING: none is drawn until the view slows down.
-        let page = anchor.as_ref().map_or(view, |(i, _)| self.blocks[*i].height - self.blocks[*i].below).max(view * 0.5);
+        // Flying past pages faster than one in FLYING: none is drawn until the view slows down. (A page: the tallest
+        // laid out, those near the view; a short one, a surah's end, would make reading speed look like flying.)
+        let page = self.blocks.iter().filter_map(|b| b.placed.as_ref()).map(|p| p.height).fold(view * 0.5, f32::max);
         let may_draw = self.pace.update(now, self.travel, page / FLYING);
         if let Some(wait) = self.pace.wait(now) {
             ctx.request_repaint_after_secs(wait as f32);
