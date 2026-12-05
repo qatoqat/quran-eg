@@ -5,19 +5,25 @@
 //! so the audio can be aligned to it without a model having to find the place first. Files go to
 //! `~/.local/share/quran-eg/recordings/`.
 
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use quran_core::view::{Position, WordRef};
 
 pub struct Recorder {
     _stream: cpal::Stream,
-    samples: Arc<Mutex<Vec<f32>>>,
+    /// Dropped, the writer writes what is left and gives back the file and how many samples it holds.
+    stop: Sender<()>,
+    writer: JoinHandle<std::io::Result<(std::fs::File, u32)>>,
+    /// The WAV being written, `<stamp>.wav.part` (it becomes `<stamp>.wav` when finished).
+    part: PathBuf,
     error: Arc<Mutex<Option<String>>>,
     rate: u32,
     started: Instant,
-    stamp: String,
     start: String,
     page: u16,
     /// Reading position changes: seconds since the start, and the position.
@@ -38,16 +44,17 @@ pub fn newest() -> Option<PathBuf> {
     newest_in(&dir()?)
 }
 
-/// Deletes every recording (the session keeps only its latest, and none outlives it).
+/// Deletes every recording (the session keeps only its latest, and none outlives it), and one a crash left unfinished.
 pub fn clear() {
     if let Some(dir) = dir() {
-        clear_in(&dir);
+        clear_in(&dir, &["wav", "json", "part"]);
     }
 }
 
-fn clear_in(dir: &Path) {
+/// Deletes the files in `dir` with these extensions.
+fn clear_in(dir: &Path, extensions: &[&str]) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "wav" || x == "json")) {
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| extensions.iter().any(|e| x == *e))) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -66,13 +73,14 @@ pub fn started_at(wav: &Path) -> Option<(WordRef, u16)> {
 }
 
 impl Recorder {
-    /// Starts recording from the default microphone at reading position `at`.
+    /// Starts recording from the default microphone at reading position `at`. The samples go to the WAV on disk as
+    /// they come (a writer thread takes them every `WRITE` s), not into memory (11 MB a minute at 48 kHz).
     pub fn start(at: &Position) -> Result<Recorder, String> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         let dev = cpal::default_host().default_input_device().ok_or("no microphone found")?;
         let cfg = dev.default_input_config().map_err(|e| format!("microphone: {e}"))?;
         let (rate, channels) = (cfg.sample_rate(), cfg.channels() as usize);
-        let samples = Arc::new(Mutex::new(Vec::with_capacity(rate as usize * 60)));
+        let samples = Arc::new(Mutex::new(Vec::with_capacity(rate as usize)));
         let error = Arc::new(Mutex::new(None));
         let (s, err) = (samples.clone(), error.clone());
         let stream = dev
@@ -80,7 +88,7 @@ impl Recorder {
                 cfg.into(),
                 move |data: &[f32], _| {
                     if let Ok(mut s) = s.lock() {
-                        s.extend(data.chunks(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
+                        s.extend(data.chunks(channels).map(|f| pcm(f.iter().sum::<f32>() / channels as f32)));
                     }
                 },
                 move |e| {
@@ -91,15 +99,32 @@ impl Recorder {
                 None,
             )
             .map_err(|e| format!("microphone: {e}"))?;
+        let dir = dir().ok_or("no data directory")?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let part = dir.join(format!("{}.wav.part", stamp()));
+        let file = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        let (stop, stopped) = channel();
+        let err = error.clone();
+        let writer = std::thread::Builder::new()
+            .name("recorder".into())
+            .spawn(move || {
+                write(file, rate, &samples, &stopped).inspect_err(|e| {
+                    if let Ok(mut slot) = err.lock() {
+                        slot.get_or_insert(format!("could not write the recording: {e}"));
+                    }
+                })
+            })
+            .map_err(|e| format!("could not start the recording's writer: {e}"))?;
         stream.play().map_err(|e| format!("microphone: {e}"))?;
         let start = loc(at);
         Ok(Recorder {
             _stream: stream,
-            samples,
+            stop,
+            writer,
+            part,
             error,
             rate,
             started: Instant::now(),
-            stamp: stamp(),
             positions: vec![(0.0, start.clone())],
             start,
             page: at.page,
@@ -114,7 +139,7 @@ impl Recorder {
         &self.start
     }
 
-    /// A stream error, if the microphone failed while recording.
+    /// A stream error, if the microphone failed while recording (or the writer could not write).
     pub fn error(&self) -> Option<String> {
         self.error.lock().ok().and_then(|e| e.clone())
     }
@@ -128,17 +153,24 @@ impl Recorder {
         }
     }
 
-    /// Stops and writes `<stamp>.wav` and `<stamp>.json`; returns the WAV's path.
+    /// Stops and finishes `<stamp>.wav` (the recording before it goes) and writes `<stamp>.json`; returns the WAV's path.
     pub fn finish(self) -> Result<PathBuf, String> {
         let secs = self.elapsed();
-        let Recorder { _stream, samples, rate, stamp, start, page, positions, .. } = self;
-        drop(_stream);
-        let samples = samples.lock().map_err(|_| "recording buffer poisoned")?.clone();
-        let dir = dir().ok_or("no data directory")?;
-        clear_in(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let wav = dir.join(format!("{stamp}.wav"));
-        std::fs::write(&wav, wav_bytes(&samples, rate)).map_err(|e| format!("{}: {e}", wav.display()))?;
+        let Recorder { _stream, stop, writer, part, rate, start, page, positions, .. } = self;
+        drop((_stream, stop));
+        let written = writer.join().map_err(|_| "the recording's writer failed".to_string())?;
+        let wav = part.with_extension("");
+        let dir = wav.parent().ok_or("no data directory")?;
+        let finished = written.and_then(|(mut file, n)| {
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&wav_header(n, rate))?;
+            clear_in(dir, &["wav", "json"]);
+            std::fs::rename(&part, &wav)
+        });
+        if let Err(e) = finished {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{}: {e}", wav.display()));
+        }
         let sidecar = sidecar_json(&start, page, rate, secs, &positions);
         let json = wav.with_extension("json");
         std::fs::write(&json, sidecar).map_err(|e| format!("{}: {e}", json.display()))?;
@@ -151,10 +183,48 @@ fn stamp() -> String {
     format!("recitation-{secs}")
 }
 
+/// Seconds between the writer's takes of the samples heard.
+const WRITE: Duration = Duration::from_millis(250);
+
+/// The writer: puts the samples heard into `file` (after a header to be filled in) every `WRITE` s until `stopped`,
+/// then the rest. Gives back the file and how many samples it holds.
+fn write(file: std::fs::File, rate: u32, samples: &Mutex<Vec<i16>>, stopped: &std::sync::mpsc::Receiver<()>) -> std::io::Result<(std::fs::File, u32)> {
+    let mut out = std::io::BufWriter::new(file);
+    out.write_all(&wav_header(0, rate))?;
+    let (mut taken, mut bytes, mut n) = (Vec::new(), Vec::new(), 0u32);
+    loop {
+        let last = !matches!(stopped.recv_timeout(WRITE), Err(RecvTimeoutError::Timeout));
+        if let Ok(mut s) = samples.lock() {
+            std::mem::swap(&mut *s, &mut taken);
+        }
+        bytes.clear();
+        bytes.extend(taken.iter().flat_map(|v| v.to_le_bytes()));
+        out.write_all(&bytes)?;
+        n = n.saturating_add(taken.len() as u32);
+        taken.clear();
+        if last {
+            return out.into_inner().map_err(std::io::IntoInnerError::into_error).map(|file| (file, n));
+        }
+    }
+}
+
+/// A sample as 16-bit PCM.
+fn pcm(v: f32) -> i16 {
+    (v.clamp(-1.0, 1.0) * 32767.0) as i16
+}
+
 /// Mono 16-bit PCM WAV.
+#[cfg(test)]
 pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
-    let n = samples.len() as u32;
-    let mut out = Vec::with_capacity(44 + 2 * samples.len());
+    let mut out = wav_header(samples.len() as u32, rate).to_vec();
+    out.extend(samples.iter().flat_map(|&v| pcm(v).to_le_bytes()));
+    out
+}
+
+/// The header of a mono 16-bit PCM WAV of `n` samples.
+fn wav_header(n: u32, rate: u32) -> [u8; 44] {
+    let n = n.min((u32::MAX - 36) / 2);
+    let mut out = Vec::with_capacity(44);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + 2 * n).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
@@ -165,44 +235,88 @@ pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     out.extend_from_slice(&[2, 0, 16, 0]);
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(2 * n).to_le_bytes());
-    for &v in samples {
-        out.extend_from_slice(&((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
-    }
-    out
+    out.try_into().expect("44 bytes")
 }
 
 /// A 16-bit PCM WAV, as `wav_bytes` writes it (more channels than one are mixed): its samples and rate.
+#[cfg(test)]
 pub fn read_wav(bytes: &[u8]) -> Option<(Vec<i16>, u32)> {
-    if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
-        return None;
-    }
-    let (mut at, mut format) = (12, None);
-    while let Some(head) = bytes.get(at..at + 8) {
-        let size = u32::from_le_bytes(head[4..8].try_into().ok()?) as usize;
-        // A data chunk cut short (a recording stopped while it was written) is read as far as it goes.
-        let body = &bytes[at + 8..(at + 8).saturating_add(size).min(bytes.len())];
-        match &head[..4] {
-            b"fmt " if body.len() >= 16 => {
-                let word = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
-                let rate = u32::from_le_bytes(body[4..8].try_into().ok()?);
-                if word(0) != 1 || word(14) != 16 || word(2) == 0 || rate == 0 {
-                    return None;
-                }
-                format = Some((usize::from(word(2)), rate));
-            }
-            b"data" => {
-                let (channels, rate) = format?;
-                let mix = |frame: &[u8]| {
-                    let sum: i32 = frame.as_chunks::<2>().0.iter().map(|s| i32::from(i16::from_le_bytes(*s))).sum();
-                    (sum / channels as i32) as i16
-                };
-                return Some((body.chunks_exact(2 * channels).map(mix).collect(), rate));
-            }
-            _ => {}
+    let mut wav = WavReader::new(std::io::Cursor::new(bytes))?;
+    let mut samples = Vec::new();
+    wav.read(usize::MAX, &mut samples).ok()?;
+    Some((samples, wav.rate))
+}
+
+/// A 16-bit PCM WAV, as `wav_bytes` writes it, read a block at a time (more channels than one are mixed).
+pub struct WavReader<R> {
+    from: R,
+    channels: usize,
+    pub rate: u32,
+    /// Its length and how many of its samples are still to be read.
+    pub len: u64,
+    left: u64,
+    bytes: Vec<u8>,
+}
+
+impl<R: Read + Seek> WavReader<R> {
+    /// The WAV's format read from its start, `from` left at its first sample; `None` if it is not one this app made.
+    pub fn new(mut from: R) -> Option<WavReader<R>> {
+        let mut head = [0u8; 12];
+        from.read_exact(&mut head).ok()?;
+        if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
+            return None;
         }
-        at = at.checked_add(8 + size + (size & 1))?;
+        let mut format = None;
+        loop {
+            let mut head = [0u8; 8];
+            from.read_exact(&mut head).ok()?;
+            let size = u64::from(u32::from_le_bytes(head[4..8].try_into().ok()?));
+            match &head[..4] {
+                b"fmt " if (16..=1024).contains(&size) => {
+                    let mut body = vec![0u8; size as usize + (size & 1) as usize];
+                    from.read_exact(&mut body).ok()?;
+                    let word = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
+                    let rate = u32::from_le_bytes(body[4..8].try_into().ok()?);
+                    if word(0) != 1 || word(14) != 16 || word(2) == 0 || rate == 0 {
+                        return None;
+                    }
+                    format = Some((usize::from(word(2)), rate));
+                }
+                b"data" => {
+                    let (channels, rate) = format?;
+                    // A data chunk cut short (a recording stopped while it was written) is read as far as it goes.
+                    let start = from.stream_position().ok()?;
+                    let end = from.seek(SeekFrom::End(0)).ok()?;
+                    from.seek(SeekFrom::Start(start)).ok()?;
+                    let len = size.min(end.saturating_sub(start)) / (2 * channels as u64);
+                    return Some(WavReader { from, channels, rate, len, left: len, bytes: Vec::new() });
+                }
+                _ => {
+                    from.seek(SeekFrom::Current((size + (size & 1)) as i64)).ok()?;
+                }
+            }
+        }
     }
-    None
+
+    /// How many samples are still to be read.
+    pub fn left(&self) -> u64 {
+        self.left
+    }
+
+    /// Reads up to `most` samples more onto `to`; returns how many (0 at the end).
+    pub fn read(&mut self, most: usize, to: &mut impl Extend<i16>) -> std::io::Result<usize> {
+        let n = self.left.min(most as u64) as usize;
+        self.bytes.resize(n * 2 * self.channels, 0);
+        self.from.read_exact(&mut self.bytes)?;
+        let channels = self.channels;
+        let mix = |frame: &[u8]| {
+            let sum: i32 = frame.as_chunks::<2>().0.iter().map(|s| i32::from(i16::from_le_bytes(*s))).sum();
+            (sum / channels as i32) as i16
+        };
+        to.extend(self.bytes.chunks_exact(2 * channels).map(mix));
+        self.left -= n as u64;
+        Ok(n)
+    }
 }
 
 /// Seconds rounded to hundredths (in f64, so the JSON reads 12.35, not 12.350000381).
@@ -256,6 +370,34 @@ mod tests {
     }
 
     #[test]
+    fn the_writer_streams_a_recording_to_a_valid_wav() {
+        let path = std::env::temp_dir().join(format!("quran-eg-writer-{}.wav", std::process::id()));
+        let file = std::fs::File::options().create(true).truncate(true).read(true).write(true).open(&path).unwrap();
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let (stop, stopped) = channel();
+        let writer = {
+            let samples = samples.clone();
+            std::thread::spawn(move || write(file, 16000, &samples, &stopped))
+        };
+        // A synthetic tone, heard in callbacks' worth while the writer takes them.
+        let tone: Vec<i16> = (0..40_000).map(|i| pcm((i as f32 * 0.05).sin() * 0.8)).collect();
+        for chunk in tone.chunks(4000) {
+            samples.lock().unwrap().extend_from_slice(chunk);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        drop(stop);
+        let (mut file, n) = writer.join().unwrap().unwrap();
+        assert_eq!(n, 40_000);
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(&wav_header(n, 16000)).unwrap();
+        drop(file);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), 44 + 80_000);
+        assert_eq!(read_wav(&bytes), Some((tone, 16000)));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn the_newest_recording_and_where_it_started() {
         let dir = std::env::temp_dir().join(format!("quran-eg-recordings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -271,8 +413,10 @@ mod tests {
         std::fs::write(new.with_extension("json"), sidecar_json("18:46:1", 299, 48000, 3.0, &[])).unwrap();
         assert_eq!(started_at(&new), Some((WordRef { chapter: 18, verse: 46, word: 1 }, 299)));
         assert_eq!(started_at(&old), None, "no sidecar");
-        clear_in(&dir);
+        std::fs::write(dir.join("recitation-4.wav.part"), "").unwrap();
+        clear_in(&dir, &["wav", "json", "part"]);
         assert_eq!(newest_in(&dir), None);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "an unfinished recording goes too");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

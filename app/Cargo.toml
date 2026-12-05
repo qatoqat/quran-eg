@@ -24,11 +24,14 @@ qcf-glyphs = { path = "../crates/qcf-glyphs" }
 web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# `system_fonts`: letters the built-in UI font lacks (ḥ, ṣ, ʿ in transliterations
-# and translations) are looked up in the system's fonts, on demand.
+# Letters the built-in UI font lacks (ḥ, ṣ, ʿ in transliterations and translations)
+# are looked up in the system's fonts, on demand.
 # glow, not wgpu: a smaller binary, less memory and a faster start for an app
 # that draws textured quads. `--features wgpu` builds the other backend.
-eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "system_fonts", "wayland", "x11", "clipboard"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "clipboard"] }
+# eframe's `system_fonts` provider, made only when a letter first needs it (see `main`): it enumerates
+# every installed font as soon as it is made, and most sessions never need one.
+egui_system_font_provider = "0.37"
 dirs = "7"
 # Microphone for recording the recitation (training data for the voice pointer).
 cpal = "0.18.2"
