@@ -318,6 +318,7 @@ impl Reader {
             if near {
                 let held = block.held.filter(|w| *w != widest);
                 let m = held.map_or(*m, |w| super::metrics_for(env.settings, env.colors.muted, self.column, w));
+                self.blocks[i].px_per_em = px(&m);
                 wanted.push((draw_order(gap, lead), i, px(&m)));
                 place_block(&mut self.blocks[i], ctx, env, &m, set);
             } else if !kept {
@@ -362,7 +363,10 @@ impl Reader {
             if growing && i == last {
                 continue;
             }
-            let ready = block.placed.is_some() && (block.sheet.is_some() || block.bare);
+            // (Its sheet of the size wanted: one of another size, the scale having changed, is about to be drawn
+            // again, its words a hair off from where they will be.)
+            let drawn = block.sheet.as_ref().is_some_and(|s| s.spec.px_per_em == block.px_per_em);
+            let ready = block.placed.is_some() && (drawn || block.bare);
             if visible {
                 in_view.push(i);
                 waiting |= !ready;
@@ -424,8 +428,8 @@ impl Reader {
             ctx.request_repaint_after_secs(left as f32);
             return;
         }
-        // While the size keeps changing (a window being resized), the sheet it has is scaled.
-        if block.sheet.as_ref().is_some_and(|s| s.spec.same_but_size(&spec)) && now - self.px_changed < RESIZE_SETTLE {
+        // While the size keeps changing (a window being resized), the sheet a page shown has is scaled.
+        if block.shown.is_some() && block.sheet.as_ref().is_some_and(|s| s.spec.same_but_size(&spec)) && now - self.px_changed < RESIZE_SETTLE {
             ctx.request_repaint_after_secs(RESIZE_SETTLE as f32);
             return;
         }

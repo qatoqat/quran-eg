@@ -144,12 +144,14 @@ pub struct Block {
     pub bare: bool,
     /// The widest line its layout follows, held while it is on screen (see `scroll::held`).
     pub held: Option<Option<f32>>,
+    /// The size (device pixels per em) its sheet is wanted at, as of when it was last near the view.
+    pub px_per_em: f32,
 }
 
 impl Block {
     pub fn new(key: BlockKey, page: Rc<PageBlock>, height: f32) -> Self {
         let cells = cell_count(&page);
-        Self { key, page, cells, height, below: 0.0, placed: None, sheet: None, job: None, asked: web_time::Instant::now(), natural: None, font_wait: None, shown: None, bare: false, held: None }
+        Self { key, page, cells, height, below: 0.0, placed: None, sheet: None, job: None, asked: web_time::Instant::now(), natural: None, font_wait: None, shown: None, bare: false, held: None, px_per_em: 0.0 }
     }
 
     pub fn has_bismillah(&self) -> bool {

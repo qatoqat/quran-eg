@@ -640,7 +640,7 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
         content: 0,
         glow: 0,
     };
-    bench.reader.blocks[2].job = Some((spec, Default::default()));
+    bench.reader.blocks[2].job = Some((spec.clone(), Default::default()));
     bench.reader.reveal(1.15, view, true, false);
     assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
     bench.reader.blocks[2].job = None;
@@ -658,6 +658,25 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
     assert_eq!((bench.reader.blocks[0].shown, bench.reader.blocks[far].shown), (None, None));
     bench.reader.reveal(2.0, view, true, false);
     assert_eq!((bench.reader.blocks[0].shown, bench.reader.blocks[far].shown), (None, Some(2.0)));
+
+    // A sheet drawn at a size no longer wanted (the scale changed meanwhile) is about to be drawn again: not shown
+    // with it; with one of the size wanted, shown.
+    let sheet = |px_per_em| super::blocks::LoadedSheet {
+        spec: super::blocks::Spec { px_per_em, ..spec.clone() },
+        texture: bench.ctx.load_texture("sheet", egui::ColorImage::filled([1, 1], egui::Color32::WHITE), Default::default()),
+        vivid: None,
+        sprites: Default::default(),
+        metrics: None,
+        failed_glyphs: Vec::new(),
+        version: 1,
+    };
+    let block = &mut bench.reader.blocks[0];
+    (block.bare, block.px_per_em, block.sheet) = (false, 57.0, Some(sheet(58.5)));
+    bench.reader.reveal(3.0, view, true, false);
+    assert_eq!(bench.reader.blocks[0].shown, None);
+    bench.reader.blocks[0].sheet = Some(sheet(57.0));
+    bench.reader.reveal(3.1, view, true, false);
+    assert_eq!(bench.reader.blocks[0].shown, Some(3.1));
 
     // Fading in: from nothing to whole over FADE_IN, fast at first.
     assert_eq!((super::fade_in(0.0), super::fade_in(super::FADE_IN), super::fade_in(9.0)), (0.0, 1.0, 1.0));
