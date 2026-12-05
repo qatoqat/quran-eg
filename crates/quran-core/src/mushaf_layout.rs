@@ -25,15 +25,15 @@ pub struct WordCell {
     /// The `end` (ayah number) marker.
     pub is_end: bool,
     /// QCF glyph code, only if it belongs to `page`'s font.
-    pub glyph: Option<String>,
+    pub glyph: Option<Box<str>>,
     /// Unicode text for when the glyph can't be drawn; for the end marker, the ayah number.
-    pub text: Option<String>,
+    pub text: Option<Box<str>>,
     /// `text` is in the QPC Hafs encoding (drawn with the Hafs fallback font).
     pub qpc: bool,
     /// Where `text` has the mushaf's signs besides the letters (the rub el hizb, pause marks, the sajdah sign).
     pub marks: glyph::Marks,
-    pub translation: Option<String>,
-    pub transliteration: Option<String>,
+    pub translation: Option<Box<str>>,
+    pub transliteration: Option<Box<str>>,
     /// On a verse's first cell: the verse's word count (the cell is the verse's anchor).
     pub anchor: Option<usize>,
 }
@@ -182,8 +182,8 @@ pub fn has_bismillah_line(chapter: u16) -> bool {
     chapter != 1 && chapter != 9
 }
 
-fn non_empty(t: Option<&crate::api::WordText>) -> Option<String> {
-    t?.text.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+fn non_empty(t: Option<&crate::api::WordText>) -> Option<Box<str>> {
+    t?.text.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(Into::into)
 }
 
 /// The verse's QPC Hafs text split into one token per word (the end marker's
@@ -236,9 +236,9 @@ fn word_cell(v: &Verse, w: &Word, layout: Option<(u16, u16)>, qpc: Option<&str>)
         // (`v2_page`) is that resolved page: the page's font draws them.
         glyph: layout.and_then(|(page, _)| match w.v2_page {
             Some(font_page) if font_page != page => None,
-            _ => glyph::glyph_code(w),
+            _ => glyph::glyph_code(w).map(Into::into),
         }),
-        text,
+        text: text.map(Into::into),
         qpc,
         translation: if w.is_end_marker() { None } else { non_empty(w.translation.as_ref()) },
         transliteration: if w.is_end_marker() { None } else { non_empty(w.transliteration.as_ref()) },
@@ -275,7 +275,7 @@ fn flow_cells(v: &Verse, reason: FlowReason) -> Vec<WordCell> {
                 .enumerate()
                 .map(|(i, t)| WordCell {
                     position: i as u16 + 1,
-                    text: Some(t.to_string()),
+                    text: Some((*t).into()),
                     marks: glyph::Marks::of(t),
                     ..blank.clone()
                 })
@@ -288,7 +288,7 @@ fn flow_cells(v: &Verse, reason: FlowReason) -> Vec<WordCell> {
             cells.push(WordCell {
                 position: n as u16 + 1,
                 is_end: true,
-                text: Some(glyph::arabic_number(v.verse_number)),
+                text: Some(glyph::arabic_number(v.verse_number).into()),
                 ..blank
             });
             cells
@@ -534,7 +534,7 @@ mod tests {
         assert_eq!(l.pages[0].page, Some(3));
         let Item::Flow { cells, reason, .. } = &l.pages[0].items[0] else { panic!() };
         assert_eq!(*reason, FlowReason::VerseText);
-        let texts: Vec<_> = cells.iter().map(|c| c.text.clone().unwrap_or_default()).collect();
+        let texts: Vec<_> = cells.iter().map(|c| c.text.as_deref().unwrap_or_default()).collect();
         assert_eq!(texts, ["a", "b", "c", "٧"]);
         assert!(cells[3].is_end);
         assert_eq!(cells[0].anchor, Some(3));
@@ -648,7 +648,7 @@ mod tests {
         let texts = |v: &Verse| {
             let l = build_layout(std::slice::from_ref(v), Trim::default());
             let lines = l.pages[0].items.iter().filter_map(|i| if let Item::Line { cells, .. } = i { Some(cells) } else { None });
-            lines.flatten().map(|c| (c.text.clone().unwrap(), c.qpc, c.marks.opening > 0, c.marks.closing_count)).collect::<Vec<_>>()
+            lines.flatten().map(|c| (c.text.as_deref().unwrap().to_string(), c.qpc, c.marks.opening > 0, c.marks.closing_count)).collect::<Vec<_>>()
         };
         // 2:26 opens a quarter: its ۞ stands alone in the verse's text, and is its first word's (as in the word's own text).
         let mut v = verse("2:26", &[(5, 4), (5, 4), (5, 4), (5, 4)]);

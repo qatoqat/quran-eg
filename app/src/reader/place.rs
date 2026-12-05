@@ -223,7 +223,8 @@ pub fn word_notes(cell: &WordCell, m: &Metrics) -> (Option<String>, Option<Strin
     if cell.is_end {
         return (None, m.translation.then(|| format!("({})", cell.verse_number)));
     }
-    (cell.transliteration.clone().filter(|_| m.transliteration), cell.translation.clone().filter(|_| m.translation))
+    let note = |t: &Option<Box<str>>, shown: bool| t.as_deref().filter(|_| shown).map(String::from);
+    (note(&cell.transliteration, m.transliteration), note(&cell.translation, m.translation))
 }
 
 /// What is under a word: small, muted, centred, wrapped at its widest; the

@@ -235,7 +235,7 @@ pub fn requests(page: &PageBlock, chapters: &[Chapter], bismillah: Option<&Verse
         match item {
             Item::Line { cells, .. } | Item::Flow { cells, .. } => {
                 for c in cells {
-                    let text = c.text.clone().filter(|t| !t.trim().is_empty());
+                    let text = c.text.as_deref().filter(|t| !t.trim().is_empty()).map(String::from);
                     let em = match (c.qpc, c.is_end) {
                         (true, _) => QPC_EM,
                         (false, true) => NUMBER_EM,
@@ -245,7 +245,7 @@ pub fn requests(page: &PageBlock, chapters: &[Chapter], bismillah: Option<&Verse
                     let font = if c.is_end && !c.qpc { TextFont::Number } else { TextFont::Fallback };
                     out.push(Request {
                         key: word_key(c.at()),
-                        glyph: c.glyph.clone().filter(|_| c.page.is_some() && c.page == page.page).map(|g| (0, g)),
+                        glyph: c.glyph.as_deref().filter(|_| c.page.is_some() && c.page == page.page).map(|g| (0, g.to_string())),
                         text: text.clone().map(|text| Text { text, em, font, fit: None }),
                     });
                     // The word's signs alone, where its text has them: drawn while memorizing hides the word, if the
