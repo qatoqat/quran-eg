@@ -30,9 +30,9 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
 - **Surah and juz lists**: the surahs are grouped under Juz 1–10, 11–20, 21–25,
   26–28 and 29–30, each under the juz it starts in; the juz tiles are grouped
   under Juz 1–10, 11–20 and 21–30 and show the juz's first verse in the reader's
-  mushaf glyphs (tajweed colours in the theme's palette with the V4 fonts; plain
-  text until its page font is there), at half the reader's Arabic text size, on one
-  line that fades out at its left end when it is too long for the tile, and the
+  mushaf glyphs (tajweed colours in the theme's palette with the V4 fonts), fading
+  in once their page fonts are there (plain text only where a font failed), at half
+  the reader's Arabic text size, as many whole words as fit on one line, and the
   surah and ayah the juz starts at. A tile opens its juz. Both lists read right to
   left: the tiles count down each column, the columns go from the right (three at
   most for the surahs, two for the ajzāʾ), and the number badges and the group

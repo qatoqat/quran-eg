@@ -1,6 +1,6 @@
 //! The first verse of each juz, for the juz tiles: fetched once, drawn into one texture with the reader's mushaf
-//! glyphs (tajweed colours in the theme's palette, with the V4 fonts) where its page font is there, as plain text
-//! where it is not.
+//! glyphs (tajweed colours in the theme's palette, with the V4 fonts) once their page fonts are all there, and faded
+//! in; as plain text only where a page font failed. A tile shows whole words only.
 //!
 //! Each juz starts on its own page, so drawing them takes up to 30 page fonts: asked for only while the list is on
 //! screen, and let go as soon as the texture is drawn with them (as the reader does with its pages').
@@ -118,9 +118,14 @@ pub struct JuzStarts {
     /// The page fonts the job draws with, to let go once it is drawn.
     used: Vec<u16>,
     sheet: Option<Loaded>,
+    /// When the verses first showed (they fade in from then), in `egui` time.
+    shown_at: f64,
     /// Between words, in glyph em.
     gap: f32,
 }
+
+/// The verses fade in over this long (seconds) once drawn, as the reader's pages do.
+const FADE_IN: f64 = 0.15;
 
 impl JuzStarts {
     /// Free the texture (the list is not on screen), and the page fonts it was being drawn with.
@@ -188,6 +193,10 @@ impl JuzStarts {
         if let Some(Poll::Done(drawn)) = self.job.as_ref().map(|(_, rx)| task::poll(rx)) {
             self.job = None;
             let texture = ui.ctx().load_texture("juz-starts", drawn.image, TextureOptions::LINEAR);
+            if self.sheet.is_none() {
+                // Shown for the first time: fades in. Drawn again (theme, size): just changes.
+                self.shown_at = ui.input(|i| i.time);
+            }
             self.sheet = Some(Loaded { stamp: drawn.stamp, texture, sprites: drawn.sprites, metrics: drawn.metrics, words: drawn.words });
             // In the texture now: the fonts are not needed until it is drawn again.
             self.let_go(env.fonts);
@@ -226,9 +235,9 @@ impl JuzStarts {
         if self.sheet.as_ref().is_some_and(|s| s.stamp == stamp) {
             return;
         }
-        // Fonts still on their way: what is shown stays until they are all there (or failed), and is then drawn
-        // once. With nothing shown yet, the verses are drawn as text meanwhile.
-        if waiting && self.sheet.is_some() {
+        // Fonts still on their way: nothing is drawn (what is shown, if anything, stays) until they are all there or
+        // failed; then the verses are drawn once, and fade in. Text only stands in for a font that failed.
+        if waiting {
             return;
         }
         if stamp.glyphs.is_empty() && fallback.is_none() {
@@ -269,15 +278,24 @@ impl JuzStarts {
         self.job = Some((stamp, rx));
     }
 
-    /// The verse of juz `n` at `size` points, starting at the right of `room`, fading out at the left end when it is
-    /// wider. Single-colour glyphs and text are drawn in `color`; tajweed glyphs in their own colours.
+    /// The verse of juz `n` at `size` points, from the right of `room`: as many whole words as fit (text, where a
+    /// font failed, fades out at the left end instead). Single-colour glyphs and text are drawn in `color`; tajweed
+    /// glyphs in their own colours. It fades in the first time it shows.
     pub fn paint(&self, ui: &Ui, n: u8, room: Rect, size: f32, color: Color32) {
         let Some(sheet) = &self.sheet else { return };
+        let now = ui.input(|i| i.time);
+        let appear = ((now - self.shown_at) / FADE_IN).clamp(0.0, 1.0);
+        if appear < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let appear = (1.0 - (1.0 - appear).powi(2)) as f32; // ease out
+        let ppp = ui.ctx().pixels_per_point();
+        let snap = |v: f32| (v * ppp).round() / ppp;
         // The sprites, each with its right end from the right of the room, and the baseline.
         let mut line: Vec<(&Sprite, f32)> = Vec::new();
-        let mut width = 0.0;
-        let baseline = match sheet.words.get(&n) {
+        let (baseline, text) = match sheet.words.get(&n) {
             Some(&count) => {
+                let mut width = 0.0;
                 for i in 0..count as u64 {
                     let Some(sprite) = sheet.sprites.get(&key(n, i)) else { continue };
                     if !line.is_empty() {
@@ -287,38 +305,47 @@ impl JuzStarts {
                     width += sprite.advance * size;
                 }
                 // As the reader sets a mushaf line, in a line's height centred in the room.
-                crate::reader::baseline(room.center().y - size * settings::MUSHAF_LINE / 2.0, size, sheet.metrics)
+                (crate::reader::baseline(room.center().y - size * settings::MUSHAF_LINE / 2.0, size, sheet.metrics), false)
             }
             None => {
                 let Some(sprite) = sheet.sprites.get(&key(n, PLAIN)) else { return };
                 line.push((sprite, 0.0));
-                width = sprite.advance * size;
-                room.center().y + size * 0.3
+                (room.center().y + size * 0.3, true)
             }
         };
-        let ppp = ui.ctx().pixels_per_point();
-        let snap = |v: f32| (v * ppp).round() / ppp;
+        // A sprite's images where they are drawn.
+        let images = |sprite: &Sprite, offset: f32| {
+            let mut pen = room.right() - offset;
+            let mut out = Vec::new();
+            for part in &sprite.parts {
+                pen -= part.advance * size;
+                if part.size[0] > 0.0 && part.size[1] > 0.0 {
+                    let min = pos2(snap(pen + part.left * size), snap(baseline - part.top * size));
+                    out.push((part.uv, Rect::from_min_size(min, vec2(part.size[0], part.size[1]) * size)));
+                }
+            }
+            out
+        };
         let fade = (room.width() * FADE).max(1.0);
-        let over = width > room.width();
+        let over = text && line.first().is_some_and(|(s, _)| s.advance * size > room.width());
         let mut mesh = Mesh::with_texture(sheet.texture.id());
         for (sprite, offset) in line {
+            let parts = images(sprite, offset);
+            // Words: only whole ones; the first that would be cut ends the line.
+            if !text && parts.iter().any(|(_, image)| image.left() < room.left() - 0.5) {
+                break;
+            }
             let ink = match sprite.kind {
                 Kind::Mask => color,
                 Kind::Color => Color32::WHITE,
-            };
+            }
+            .gamma_multiply(appear);
             let tint = |x: f32| if over { ink.gamma_multiply(((x - room.left()) / fade).clamp(0.0, 1.0)) } else { ink };
-            let mut pen = room.right() - offset;
-            for part in &sprite.parts {
-                pen -= part.advance * size;
-                if part.size[0] <= 0.0 || part.size[1] <= 0.0 {
-                    continue;
-                }
-                let min = pos2(snap(pen + part.left * size), snap(baseline - part.top * size));
-                let image = Rect::from_min_size(min, vec2(part.size[0], part.size[1]) * size);
+            for (uv, image) in parts {
                 if image.right() < room.left() {
                     continue;
                 }
-                let (u, v) = ([part.uv[0], part.uv[2]], [part.uv[1], part.uv[3]]);
+                let (u, v) = ([uv[0], uv[2]], [uv[1], uv[3]]);
                 let at = mesh.vertices.len() as u32;
                 for (x, y, i, j) in [(image.left(), image.top(), 0, 0), (image.right(), image.top(), 1, 0), (image.right(), image.bottom(), 1, 1), (image.left(), image.bottom(), 0, 1)] {
                     mesh.vertices.push(Vertex { pos: pos2(x, y), uv: pos2(u[i], v[j]), color: tint(x) });
