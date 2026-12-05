@@ -36,10 +36,12 @@ use quran_core::settings::{self, Settings, WbwDisplay};
 use quran_core::view::{Location, Position, View, WordRef};
 
 use self::blocks::{Block, SheetResult, block_key};
+pub use self::blocks::UTHMANI_EM;
 #[cfg(not(target_arch = "wasm32"))]
-pub use self::blocks::{NUMBER_EM, UTHMANI_EM};
+pub use self::blocks::NUMBER_EM;
+pub use self::paint::baseline;
 #[cfg(not(target_arch = "wasm32"))]
-pub use self::paint::{Slot, baseline, placeholder, quads, ring};
+pub use self::paint::{Slot, placeholder, quads, ring};
 #[cfg(not(target_arch = "wasm32"))]
 pub use self::light::Trail;
 #[cfg(not(target_arch = "wasm32"))]

@@ -96,11 +96,11 @@ fn card_frame(ui: &Ui, env: &Env<'_>, rect: Rect, hot: bool) {
 }
 
 impl Lists {
-    /// Free the names texture (the list is not on screen).
-    pub fn release(&mut self) {
+    /// Free the textures, and the page fonts the juz tiles were being drawn with (the list is not on screen).
+    pub fn release(&mut self, fonts: &mut crate::fonts::FontStore) {
         self.names = None;
         self.names_job = None;
-        self.starts.release();
+        self.starts.release(fonts);
     }
 
     /// Draw the Arabic names once the text font and the chapter list are there.
@@ -250,8 +250,9 @@ fn surah_card(ui: &Ui, env: &Env<'_>, rect: Rect, chapter: &Chapter, names: Opti
 
 const JUZ_TITLE: f32 = 44.0;
 const JUZ_ROW: f32 = 26.0;
-/// Height of the first verse's line, in verse-text sizes.
-const JUZ_VERSE_LINE: f32 = 1.8;
+/// Height of the first verse's line, in verse-text sizes: a mushaf line's glyphs (their ink reaches about 1.25 em
+/// above the baseline and 0.5 below) with a little room.
+const JUZ_VERSE_LINE: f32 = 2.0;
 const JUZ_GROUPS: [(u8, u8); 3] = [(1, 10), (11, 20), (21, 30)];
 
 impl Lists {
