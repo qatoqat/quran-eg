@@ -6,6 +6,7 @@ use std::sync::mpsc::Receiver;
 use egui::{Color32, ColorImage, Mesh, Rect, Shape, TextureHandle, TextureOptions, Ui, epaint::Vertex, pos2, vec2};
 use quran_core::api::VerseQuery;
 use quran_core::lists::juz_start;
+use quran_core::settings;
 
 use crate::glyphs::Palette;
 use crate::reader::Env;
@@ -13,8 +14,10 @@ use crate::remote::RETRY_AFTER;
 use crate::sheet::{self, Request, Sprite, Text};
 use crate::task::{self, Poll};
 
-/// Size of the verse text, in points.
-pub const SIZE: f32 = 19.0;
+/// Size of the verse text for an Arabic text setting, in points: half the reader's.
+pub fn size(arabic_font_scale: u8) -> f32 {
+    settings::mushaf_em(arabic_font_scale) / 2.0
+}
 /// Words kept of each verse: more than any tile shows.
 const WORDS: usize = 9;
 /// The fade at the end of a line that does not fit, as a share of the tile's width.
@@ -28,8 +31,8 @@ pub struct JuzStarts {
     pending: Vec<(u8, Receiver<Option<String>>)>,
     texts: HashMap<u8, String>,
     failed_at: Option<f64>,
-    /// How many verses the texture was drawn for.
-    drawn_for: usize,
+    /// How many verses, and at what size, the texture was drawn for.
+    drawn_for: (usize, f32),
     job: Option<Receiver<Drawn>>,
     sheet: Option<(TextureHandle, HashMap<u64, Sprite>, f32)>,
 }
@@ -39,7 +42,7 @@ impl JuzStarts {
     pub fn release(&mut self) {
         self.sheet = None;
         self.job = None;
-        self.drawn_for = 0;
+        self.drawn_for = (0, 0.0);
     }
 
     /// Ask for the verses (once; again after a failure), and draw them when they are all there.
@@ -82,36 +85,37 @@ impl JuzStarts {
 
     fn draw(&mut self, ui: &Ui, env: &mut Env<'_>) {
         let ppp = ui.ctx().pixels_per_point();
+        let size = size(env.settings.arabic_font_scale);
         if let Some(Poll::Done((drawn_for, image, sprites))) = self.job.as_ref().map(task::poll) {
             self.job = None;
             self.sheet = Some((ui.ctx().load_texture("juz-starts", image, TextureOptions::LINEAR), sprites, drawn_for));
         }
-        let current = self.sheet.as_ref().is_some_and(|s| s.2 == ppp) && self.drawn_for == self.texts.len();
+        let current = self.sheet.as_ref().is_some_and(|s| s.2 == ppp) && self.drawn_for == (self.texts.len(), size);
         if current || self.job.is_some() || !self.pending.is_empty() || self.texts.is_empty() {
             return;
         }
         let Some(fallback) = env.fonts.fallback() else { return };
-        self.drawn_for = self.texts.len();
+        self.drawn_for = (self.texts.len(), size);
         let requests = self.texts.iter().map(|(n, t)| Request { key: u64::from(*n), glyph: None, text: Some(Text::plain(t.clone(), 1.0)) }).collect();
         self.job = Some(task::run(task::Pool::Draw, ui.ctx(), move || {
-            let job = sheet::Job { requests, fonts: Vec::new(), fallback: Some(fallback), ornaments: None, px_per_em: SIZE * ppp, palette: Palette::Light };
+            let job = sheet::Job { requests, fonts: Vec::new(), fallback: Some(fallback), ornaments: None, px_per_em: size * ppp, palette: Palette::Light };
             let sheet = sheet::build(job);
             (ppp, ColorImage::from_rgba_premultiplied([sheet.width, sheet.height], &sheet.rgba), sheet.sprites)
         }));
     }
 
-    /// The verse of juz `n`, starting at the right of `room`, fading out at the left end when it is wider.
-    pub fn paint(&self, ui: &Ui, n: u8, room: Rect, color: Color32) {
+    /// The verse of juz `n` at `size` points, starting at the right of `room`, fading out at the left end when it is wider.
+    pub fn paint(&self, ui: &Ui, n: u8, room: Rect, size: f32, color: Color32) {
         let Some((texture, sprites, _)) = &self.sheet else { return };
         let Some(sprite) = sprites.get(&u64::from(n)) else { return };
         let fade = (room.width() * FADE).max(1.0);
-        let over = sprite.advance * SIZE > room.width();
-        let baseline = room.center().y + SIZE * 0.3;
+        let over = sprite.advance * size > room.width();
+        let baseline = room.center().y + size * 0.3;
         let mut mesh = Mesh::with_texture(texture.id());
         let mut pen = room.right();
         for part in &sprite.parts {
-            pen -= part.advance * SIZE;
-            let image = Rect::from_min_size(pos2(pen + part.left * SIZE, baseline - part.top * SIZE), vec2(part.size[0], part.size[1]) * SIZE);
+            pen -= part.advance * size;
+            let image = Rect::from_min_size(pos2(pen + part.left * size, baseline - part.top * size), vec2(part.size[0], part.size[1]) * size);
             if image.right() < room.left() {
                 continue;
             }
