@@ -185,6 +185,8 @@ impl Row {
 
 pub struct Placed {
     pub stamp: u64,
+    /// The sizes it was laid out with (and is painted with).
+    pub metrics: Metrics,
     pub rows: Vec<Row>,
     pub height: f32,
     /// Top of the page number pill.
@@ -449,7 +451,7 @@ pub fn place(mut input: Input<'_>, stamp: u64) -> Placed {
     let pill_y = y + PILL_MARGIN_TOP;
     let height = pill_y + PILL_HEIGHT + PAGE_PAD_BOTTOM + 1.0 + PAGE_MARGIN_BOTTOM;
     let separators = quran_core::separators::gaps(block).into_iter().filter_map(|i| Some(rows.get(i + 1)?.y - m.line_gap / 2.0)).collect();
-    Placed { stamp, rows, height, pill_y, natural: (settled && natural > 0.0).then_some(natural), word_count, separators }
+    Placed { stamp, metrics: m, rows, height, pill_y, natural: (settled && natural > 0.0).then_some(natural), word_count, separators }
 }
 
 /// Wrap the words of a flowing block right to left inside its box; returns the

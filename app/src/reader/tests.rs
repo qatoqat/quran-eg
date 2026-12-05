@@ -545,6 +545,20 @@ fn a_sheet_waits_a_while_for_a_font_on_its_way() {
 }
 
 #[test]
+fn a_page_on_screen_keeps_its_scale_while_a_wider_line_elsewhere_shrinks_the_rest() {
+    use super::scroll::held;
+    // Not on screen: the widest line known.
+    assert_eq!(held(None, Some(900.0)), Some(Some(900.0)));
+    assert_eq!(held(None, None), Some(None));
+    // On screen: what it was shown with, while the widest only grows...
+    assert_eq!(held(Some(Some(900.0)), Some(950.0)), Some(Some(900.0)));
+    assert_eq!(held(Some(None), Some(950.0)), Some(None));
+    // ...but not once it is measured anew (the settings changed, the widest forgotten): then the new one.
+    assert_eq!(held(Some(Some(900.0)), None), Some(None));
+    assert_eq!(held(Some(Some(900.0)), Some(800.0)), Some(Some(800.0)));
+}
+
+#[test]
 fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
     let mut bench = Bench::new(sixty_verses());
     bench.frames(2);

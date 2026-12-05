@@ -552,7 +552,7 @@ impl Reader {
         let mut canvas = paint::Canvas {
             painter: painter.clone(),
             colors: env.colors,
-            metrics,
+            metrics: *metrics,
             chapters: env.chapters,
             pixels_per_point: ui.ctx().pixels_per_point(),
             clip: area,
@@ -565,7 +565,6 @@ impl Reader {
             shade,
             separators: env.settings.line_separators,
         };
-        let left = (column.center().x - metrics.line_width / 2.0).round();
         let translations = env.settings.page_translations();
         let mut shift = 0.0;
         let mut y = pages_top;
@@ -581,6 +580,8 @@ impl Reader {
                 ui.ctx().request_repaint();
             }
             canvas.painter.set_opacity(opacity);
+            canvas.metrics = placed.metrics;
+            let left = (column.center().x - placed.metrics.line_width / 2.0).round();
             let pill = canvas.page(pos2(left, top), block, placed);
             // The page number opens the page on its own.
             if let Some(page) = block.page.page.filter(|p| pill.intersects(area) && self.view != View::Page(*p)) {

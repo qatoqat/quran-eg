@@ -145,7 +145,8 @@ pub struct Canvas<'a> {
     /// (Its opacity is the page's, as it fades in.)
     pub painter: Painter,
     pub colors: &'a Colors,
-    pub metrics: &'a Metrics,
+    /// The page's (as it was laid out).
+    pub metrics: Metrics,
     pub chapters: &'a [Chapter],
     pub pixels_per_point: f32,
     /// What is on screen: rows outside it are skipped.
@@ -193,7 +194,7 @@ impl Canvas<'_> {
     /// Paint `block` with the left edge of its lines and its top at `origin`.
     /// Returns the rectangle of its page number pill.
     pub fn page(&self, origin: Pos2, block: &Block, placed: &Placed) -> Rect {
-        let m = self.metrics;
+        let m = &self.metrics;
         let sheet = block.sheet.as_ref();
         let mut mesh = sheet.map(|s| Mesh::with_texture(s.texture.id()));
         *self.vivid.borrow_mut() = sheet.filter(|s| s.spec.glow > 0).map(|s| Mesh::with_texture(s.vivid.as_ref().unwrap_or(&s.texture).id()));
@@ -241,7 +242,7 @@ impl Canvas<'_> {
     }
 
     fn row(&self, at: Pos2, row: &Row, page: &PageBlock, sheet: Option<&LoadedSheet>, mut mesh: Option<&mut Mesh>) {
-        let m = self.metrics;
+        let m = &self.metrics;
         match &row.kind {
             RowKind::Banner { chapter } => self.banner(at, *chapter, sheet, mesh),
             RowKind::Bismillah { words, meaning } => {
@@ -280,7 +281,7 @@ impl Canvas<'_> {
     /// before the surah's first word: its glyphs, or a quarter each of the one text that stands for them (right
     /// to left).
     fn bismillah_slots(&self, row: Pos2, words: &[Word], chapter: u16, sheet: Option<&LoadedSheet>) {
-        let m = self.metrics;
+        let m = &self.metrics;
         let Some(top) = words.first().map(|w| row.y + w.y) else { return };
         let baseline = baseline(top, m.em, sheet.and_then(|s| s.metrics));
         let spans: Vec<(f32, f32)> = if words.len() == 4 {
@@ -300,7 +301,7 @@ impl Canvas<'_> {
     /// the line's baseline, and its meaning underneath. Memorizing, an ayah's word not
     /// clicked to show it is not drawn but for its signs (its end is, as is the Bismillah line).
     fn word(&self, row: Pos2, word: &Word, page: &PageBlock, sheet: Option<&LoadedSheet>, mesh: Option<&mut Mesh>) {
-        let (m, c) = (self.metrics, self.colors);
+        let (m, c) = (&self.metrics, self.colors);
         let left = row.x + word.x;
         let top = row.y + word.y;
         let centre = left + word.width / 2.0;
@@ -430,7 +431,7 @@ impl Canvas<'_> {
     /// Until the ornament fonts are there (or if they can't be had): a framed line
     /// with the same content.
     fn banner(&self, at: Pos2, chapter: u16, sheet: Option<&LoadedSheet>, mesh: Option<&mut Mesh>) {
-        let (m, c) = (self.metrics, self.colors);
+        let (m, c) = (&self.metrics, self.colors);
         let row = Rect::from_min_size(at, vec2(m.line_width, m.line_height()));
         let sprite = |chapter: u16, part: usize| sheet.and_then(|s| s.sprites.get(&label_key("h", chapter, part)));
         let label = |part: usize| sprite(chapter, part);
@@ -516,7 +517,7 @@ impl Canvas<'_> {
 
     /// The page number under the page, and the rule that ends the page.
     fn pill(&self, origin: Pos2, block: &Block, placed: &Placed) -> Rect {
-        let (m, c) = (self.metrics, self.colors);
+        let (m, c) = (&self.metrics, self.colors);
         let centre = pos2(origin.x + m.line_width / 2.0, origin.y + placed.pill_y + PILL_HEIGHT / 2.0);
         let mut rect = Rect::from_center_size(centre, vec2(40.0, PILL_HEIGHT));
         if let Some(page) = block.page.page {

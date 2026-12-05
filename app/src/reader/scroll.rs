@@ -62,6 +62,12 @@ pub(super) fn font_wait(pending: bool, since: &mut Option<f64>, now: f64) -> Opt
     (left > 0.0).then_some(left)
 }
 
+/// The widest line (at scale 1) a page on screen is laid out for: the one it was shown with (`kept`), while the
+/// widest line known (`widest`) only grows (the scale only shrinks); else that. `None` in `kept`: not on screen.
+pub(super) fn held(kept: Option<Option<f32>>, widest: Option<f32>) -> Option<Option<f32>> {
+    Some(kept.filter(|w| *w <= widest).unwrap_or(widest))
+}
+
 /// A guess at the height of the translations under a page that hasn't drawn them yet.
 pub(super) fn below_estimate(block: &Block, env: &Env<'_>) -> f32 {
     let per_verse = 60.0 + 80.0 * env.settings.translations.len().max(1) as f32;
@@ -201,19 +207,28 @@ impl Reader {
 
         let set = FontSet::of(env.settings.mushaf_font);
         let now = ctx.input(|i| i.time);
-        let px_per_em = ((m.em * ctx.pixels_per_point()).min(MAX_PX_PER_EM) * 4.0).round() / 4.0;
+        let px = |m: &Metrics| ((m.em * ctx.pixels_per_point()).min(MAX_PX_PER_EM) * 4.0).round() / 4.0;
+        let px_per_em = px(m);
         if px_per_em != self.px_per_em {
             self.px_per_em = px_per_em;
             self.px_changed = now;
         }
+        let widest = self.widest();
         let mut top = 0.0;
         for i in 0..self.blocks.len() {
             let height = self.blocks[i].height;
             let near = top + height >= view_top - view && top <= view_top + 2.0 * view;
+            let in_view = top + height > view_top && top < view_top + view;
             top += height;
+            let block = &mut self.blocks[i];
+            // A page on screen keeps the scale it was shown at while a wider line found on another page shrinks the
+            // rest: its words do not move under the reader. Out of view it takes the new one.
+            block.held = held(block.held.filter(|_| in_view && block.shown.is_some()), widest);
             if near {
-                self.request_sheet(i, ctx, env, set, now);
-                place_block(&mut self.blocks[i], ctx, env, m, set);
+                let held = block.held.filter(|w| *w != widest);
+                let m = held.map_or(*m, |w| super::metrics_for(env.settings, env.colors.muted, self.column, w));
+                self.request_sheet(i, ctx, env, set, now, px(&m));
+                place_block(&mut self.blocks[i], ctx, env, &m, set);
             }
         }
 
@@ -254,7 +269,7 @@ impl Reader {
     }
 
     /// Start drawing block `i`'s sheet if the one it has isn't what is wanted now.
-    fn request_sheet(&mut self, i: usize, ctx: &egui::Context, env: &mut Env<'_>, set: FontSet, now: f64) {
+    fn request_sheet(&mut self, i: usize, ctx: &egui::Context, env: &mut Env<'_>, set: FontSet, now: f64, px_per_em: f32) {
         let block = &mut self.blocks[i];
         // A page font is let go once its page's sheet is drawn with it (see `release_far`), and had
         // again only to draw that sheet anew: until then the sheet counts it as there.
@@ -275,7 +290,7 @@ impl Reader {
         let ornaments = if has_banner { env.fonts.ornaments() } else { None };
         pending |= env.fonts.loading(fallback.is_none(), has_banner && ornaments.is_none());
         let spec = Spec {
-            px_per_em: self.px_per_em,
+            px_per_em,
             // A single-colour font has no palettes: the theme tints it when drawn.
             palette: if set.coloured() { env.colors.glyphs } else { Palette::Light },
             set,
