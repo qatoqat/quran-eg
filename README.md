@@ -29,8 +29,11 @@ servers and kept in `~/.cache/quran-eg/fonts/`.
   is shown, pixel for pixel, so the banner is as sharp as the words at any zoom.
 - **Surah and juz lists**: the surahs are grouped under Juz 1–10, 11–20, 21–25,
   26–28 and 29–30, each under the juz it starts in; the juz tiles are grouped
-  under Juz 1–10, 11–20 and 21–30 and show the juz's first verse on one line that
-  fades out at its left end when it is too long for the tile.
+  under Juz 1–10, 11–20 and 21–30 and show the juz's first verse in the reader's
+  mushaf glyphs (tajweed colours in the theme's palette with the V4 fonts; plain
+  text until its page font is there), at half the reader's Arabic text size, on one
+  line that fades out at its left end when it is too long for the tile, and the
+  surah and ayah the juz starts at. A tile opens its juz.
 - **Word by word**: the English meaning and/or the transliteration under each word,
   or in a tooltip on hover.
 - **Verse translations** under each page (optional), with footnotes and a copy

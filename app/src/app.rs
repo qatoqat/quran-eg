@@ -231,7 +231,7 @@ impl App {
             None => Reader::open(to.view, to.at, ctx, &self.env()),
         };
         if self.view != View::SurahList {
-            self.lists.release();
+            self.lists.release(&mut self.fonts);
         }
     }
 
@@ -292,7 +292,7 @@ impl App {
             self.last_read = Some(position);
         }
         self.reader = None;
-        self.lists.release();
+        self.lists.release(&mut self.fonts);
         self.search.set_query(query);
         self.results = Some(Results::new(ctx, &self.client, query));
     }

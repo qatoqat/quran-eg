@@ -6,7 +6,7 @@ use std::sync::mpsc::Receiver;
 use egui::{Color32, ColorImage, CornerRadius, FontId, Mesh, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, pos2, vec2};
 use quran_core::api::{Chapter, Juz};
 use quran_core::lists::{SURAH_GROUPS, chapter_matches, find_chapter, juz_of};
-use quran_core::parse::{self, VerseSpan};
+use quran_core::parse;
 use quran_core::view::{Location, View};
 
 use crate::glyphs::Palette;
@@ -96,11 +96,11 @@ fn card_frame(ui: &Ui, env: &Env<'_>, rect: Rect, hot: bool) {
 }
 
 impl Lists {
-    /// Free the names texture (the list is not on screen).
-    pub fn release(&mut self) {
+    /// Free the textures, and the page fonts the juz tiles were being drawn with (the list is not on screen).
+    pub fn release(&mut self, fonts: &mut crate::fonts::FontStore) {
         self.names = None;
         self.names_job = None;
-        self.starts.release();
+        self.starts.release(fonts);
     }
 
     /// Draw the Arabic names once the text font and the chapter list are there.
@@ -250,28 +250,29 @@ fn surah_card(ui: &Ui, env: &Env<'_>, rect: Rect, chapter: &Chapter, names: Opti
 
 const JUZ_TITLE: f32 = 44.0;
 const JUZ_ROW: f32 = 26.0;
-const JUZ_VERSE: f32 = 34.0;
+/// Height of the first verse's line, in verse-text sizes: a mushaf line's glyphs (their ink reaches about 1.25 em
+/// above the baseline and 0.5 below) with a little room.
+const JUZ_VERSE_LINE: f32 = 2.0;
 const JUZ_GROUPS: [(u8, u8); 3] = [(1, 10), (11, 20), (21, 30)];
 
 impl Lists {
-    /// The juz list: each juz with its first verse and the verse ranges of its surahs.
+    /// The juz list: each juz with its first verse and the surah and ayah it starts at.
     pub fn juzs(&mut self, ui: &mut Ui, env: &mut Env<'_>, loading: bool, error: Option<&str>, retry: &mut bool) -> Option<Location> {
         self.starts.ensure(ui, env);
         let starts = &self.starts;
+        let size = crate::juz_start::size(env.settings.arabic_font_scale);
+        let height = JUZ_TITLE + size * JUZ_VERSE_LINE + JUZ_ROW + 10.0;
         let mut open = None;
         column(ui, env, |ui| {
             *retry |= status(ui, env, loading, error, "juz");
-            let ranges: Vec<Vec<(u16, VerseSpan)>> = env.juzs.iter().map(|j| parse::juz_mapping(&j.verse_mapping)).collect();
-            let height = |i: usize| JUZ_TITLE + JUZ_VERSE + ranges[i].len() as f32 * JUZ_ROW + 10.0;
             for (from, to) in JUZ_GROUPS {
                 let members: Vec<usize> = (0..env.juzs.len()).filter(|&i| (from..=to).contains(&env.juzs[i].juz_number)).collect();
                 if members.is_empty() {
                     continue;
                 }
                 heading(ui, env, &juz_run(from, to));
-                grid(ui, members.len(), |k| height(members[k]), |ui, k, rect| {
-                    let i = members[k];
-                    if let Some(go) = juz_card(ui, env, starts, rect, &env.juzs[i], &ranges[i]) {
+                grid(ui, members.len(), |_| height, |ui, k, rect| {
+                    if let Some(go) = juz_card(ui, env, starts, rect, &env.juzs[members[k]], size) {
                         open = Some(go);
                     }
                 });
@@ -281,36 +282,26 @@ impl Lists {
     }
 }
 
-fn juz_card(ui: &mut Ui, env: &Env<'_>, starts: &JuzStarts, rect: Rect, juz: &Juz, ranges: &[(u16, VerseSpan)]) -> Option<Location> {
+/// A juz tile: its number, its first verse at `size` points, and the surah and ayah it starts at.
+/// The whole tile opens the juz.
+fn juz_card(ui: &mut Ui, env: &Env<'_>, starts: &JuzStarts, rect: Rect, juz: &Juz, size: f32) -> Option<Location> {
     let colors = env.colors;
-    let mut open = None;
-    card_frame(ui, env, rect, false);
+    let response = ui.interact(rect, ui.scope_id().with(("juz", juz.juz_number)), Sense::click());
+    card_frame(ui, env, rect, response.hovered());
+    let ink = if response.hovered() { colors.accent } else { colors.fg };
     let inner = rect.shrink2(vec2(16.0, 0.0));
     let title = Rect::from_min_size(inner.left_top(), vec2(inner.width(), JUZ_TITLE));
-    let response = ui.interact(title, ui.scope_id().with(("juz", juz.juz_number)), Sense::click());
-    let ink = if response.hovered() { colors.accent } else { colors.fg };
     let text = ui.painter().layout_no_wrap(format!("Juz {}", juz.juz_number), FontId::proportional(17.0), ink);
     ui.painter().galley(pos2(title.left(), title.center().y - text.size().y / 2.0 + 2.0), text, ink);
-    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        open = Some(View::Juz(juz.juz_number).at(None));
+    let verse = Rect::from_min_size(pos2(inner.left(), title.bottom()), vec2(inner.width(), size * JUZ_VERSE_LINE - 4.0));
+    starts.paint(ui, juz.juz_number, verse, size, colors.fg);
+    if let Some((chapter, ayah)) = quran_core::lists::juz_start(juz) {
+        let row = Rect::from_min_size(pos2(inner.left(), title.bottom() + size * JUZ_VERSE_LINE), vec2(inner.width(), JUZ_ROW));
+        let name = find_chapter(env.chapters, chapter).map_or(format!("Surah {chapter}"), |c| c.name_simple.clone());
+        let name = ui.painter().layout_no_wrap(format!("{chapter}. {name}"), FontId::proportional(15.0), Color32::PLACEHOLDER);
+        let ayah = ui.painter().layout_no_wrap(format!("Ayah {ayah}"), FontId::proportional(13.6), Color32::PLACEHOLDER);
+        ui.painter().galley(pos2(row.left(), row.center().y - name.size().y / 2.0), name, colors.fg);
+        ui.painter().galley(pos2(row.right() - ayah.size().x, row.center().y - ayah.size().y / 2.0), ayah, colors.muted);
     }
-    let verse = Rect::from_min_size(pos2(inner.left(), title.bottom()), vec2(inner.width(), JUZ_VERSE - 4.0));
-    starts.paint(ui, juz.juz_number, verse, colors.fg);
-    for (n, (chapter, span)) in ranges.iter().enumerate() {
-        let row = Rect::from_min_size(pos2(inner.left(), title.bottom() + JUZ_VERSE + n as f32 * JUZ_ROW), vec2(inner.width(), JUZ_ROW));
-        let info = find_chapter(env.chapters, *chapter);
-        let response = ui.interact(row, ui.scope_id().with(("juz-range", juz.juz_number, *chapter)), Sense::click());
-        let ink = if response.hovered() { colors.accent } else { colors.fg };
-        let name = info.map_or(format!("Surah {chapter}"), |c| c.name_simple.clone());
-        let name = ui.painter().layout_no_wrap(format!("{chapter}. {name}"), FontId::proportional(15.0), ink);
-        let verses = ui.painter().layout_no_wrap(format!("{}–{}", span.from, span.to), FontId::proportional(13.6), Color32::PLACEHOLDER);
-        ui.painter().galley(pos2(row.left(), row.center().y - name.size().y / 2.0), name, ink);
-        ui.painter().galley(pos2(row.right() - verses.size().x, row.center().y - verses.size().y / 2.0), verses, colors.muted);
-        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            // The whole surah when the juz holds all of it, else the range.
-            let whole = info.is_some_and(|c| span.from == 1 && span.to >= c.verses_count);
-            open = Some(View::Surah { chapter: *chapter, span: (!whole).then_some(*span) }.at(None));
-        }
-    }
-    open
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked().then(|| View::Juz(juz.juz_number).at(None))
 }
