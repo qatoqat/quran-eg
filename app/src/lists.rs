@@ -70,19 +70,26 @@ fn status(ui: &mut Ui, env: &Env<'_>, loading: bool, error: Option<&str>, what: 
     retry
 }
 
-/// Cards in rows of equal columns (at most `most`), right to left as the mushaf reads; `card` paints one
-/// into its rectangle and `height` says how tall each one is.
+/// Which card is in `row` of column `column` (0 at the right) when `count` cards fill `rows` rows down
+/// each column in turn.
+fn cell(count: usize, rows: usize, row: usize, column: usize) -> Option<usize> {
+    Some(column * rows + row).filter(|&i| row < rows && i < count)
+}
+
+/// Cards in equal columns (at most `most`), counting down each column and the columns right to left as
+/// the mushaf reads; `card` paints one into its rectangle and `height` says how tall each one is.
 fn grid(ui: &mut Ui, count: usize, most: usize, height: impl Fn(usize) -> f32, mut card: impl FnMut(&mut Ui, usize, Rect)) {
     let width = ui.available_width();
     let columns = (((width + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(1, most.max(1));
     let card_width = (width - GAP * (columns - 1) as f32) / columns as f32;
-    for row in 0..count.div_ceil(columns) {
-        let items = row * columns..((row + 1) * columns).min(count);
-        let tallest = items.clone().map(&height).fold(0.0, f32::max);
+    let rows = count.div_ceil(columns);
+    for row in 0..rows {
+        let items: Vec<(usize, usize)> = (0..columns).filter_map(|c| cell(count, rows, row, c).map(|i| (c, i))).collect();
+        let tallest = items.iter().map(|&(_, i)| height(i)).fold(0.0, f32::max);
         let (rect, _) = ui.allocate_exact_size(vec2(width, tallest), Sense::hover());
         if ui.is_rect_visible(rect) {
-            for (slot, i) in items.enumerate() {
-                let right = rect.right() - slot as f32 * (card_width + GAP);
+            for (column, i) in items {
+                let right = rect.right() - column as f32 * (card_width + GAP);
                 card(ui, i, Rect::from_min_size(pos2(right - card_width, rect.top()), vec2(card_width, tallest)));
             }
         }
@@ -170,7 +177,7 @@ impl Lists {
                 if let Some(title) = title {
                     heading(ui, env, &title);
                 }
-                grid(ui, members.len(), usize::MAX, |_| 62.0, |ui, i, rect| {
+                grid(ui, members.len(), 3, |_| 62.0, |ui, i, rect| {
                     let chapter = members[i];
                     let response = ui.interact(rect, ui.scope_id().with(("surah", chapter.id)), Sense::click());
                     surah_card(ui, env, rect, chapter, names, response.hovered());
@@ -316,4 +323,26 @@ fn juz_card(ui: &mut Ui, env: &Env<'_>, starts: &JuzStarts, rect: Rect, juz: &Ju
         ui.painter().galley(pos2(row.left(), row.center().y - ayah.size().y / 2.0), ayah, colors.muted);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked().then(|| View::Juz(juz.juz_number).at(None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cell;
+
+    /// Each column, right to left, in rows.
+    fn columns(count: usize, columns: usize) -> Vec<Vec<usize>> {
+        let rows = count.div_ceil(columns);
+        (0..columns).map(|c| (0..rows).filter_map(|r| cell(count, rows, r, c)).collect()).collect()
+    }
+
+    #[test]
+    fn cards_count_down_each_column_then_the_next_to_the_left() {
+        // Juz 1–10 in two columns: 1–5 at the right, 6–10 beside them.
+        assert_eq!(columns(10, 2), [vec![0, 1, 2, 3, 4], vec![5, 6, 7, 8, 9]]);
+        // An uneven count: the last column is the short one.
+        assert_eq!(columns(7, 3), [vec![0, 1, 2], vec![3, 4, 5], vec![6]]);
+        // One column: just down.
+        assert_eq!(columns(3, 1), [vec![0, 1, 2]]);
+        assert_eq!(cell(4, 2, 2, 0), None, "no row past the last");
+    }
 }
