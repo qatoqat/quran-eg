@@ -180,6 +180,8 @@ pub struct Reader {
     travel: f32,
     /// How fast that is.
     pace: scroll::Pace,
+    /// Beside the scroll bar while the reader scrolls: where the view is.
+    bubble: chrome::Bubble,
 }
 
 impl Reader {
@@ -306,6 +308,7 @@ impl Reader {
             veil: hifz::Veil::default(),
             travel: 0.0,
             pace: scroll::Pace::default(),
+            bubble: chrome::Bubble::default(),
         }
     }
 
@@ -528,9 +531,13 @@ impl Reader {
             self.veil.input(ui, &pages_area, &self.words, light);
         }
         self.bottom_chrome(ui, env, space, pages_top + pages, &mut open);
-        if let Some(offset) = crate::kit::scroll_bar(ui, env.colors, area, self.scroll, total) {
+        let (dragged, thumb) = crate::kit::scroll_bar(ui, env.colors, area, self.scroll, total);
+        if let Some(offset) = dragged {
             self.travel += offset - self.scroll;
             (self.scroll, self.touched) = (offset, true);
+        }
+        if !self.quiet {
+            self.where_bubble(&ctx, env, thumb, area);
         }
 
         self.track_position(&metrics);

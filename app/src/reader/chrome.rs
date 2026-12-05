@@ -1,16 +1,62 @@
 //! What surrounds the pages of a reader view: notices above them (integrity,
 //! fonts), previous/next navigation, and the loading state below them.
 
-use egui::{Align, Align2, Layout, Rect, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Id, LayerId, Layout, Order, Rect, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use quran_core::api::{Chapter, Juz};
 use quran_core::fonts::FontSet;
-use quran_core::lists::find_chapter;
+use quran_core::lists::{find_chapter, juz_of};
 use quran_core::reference;
 use quran_core::util::short_list;
-use quran_core::view::{Location, Neighbours, View};
+use quran_core::view::{Location, Neighbours, Position, View};
 
 use super::{Env, Reader, Space};
 use crate::kit::{self, Arrow, Notice, Pill};
 use crate::theme::Colors;
+
+/// The bubble fades in over this long (seconds) when the reader starts scrolling...
+const BUBBLE_IN: f64 = 0.12;
+/// ...stays this long after the scrolling stops...
+const BUBBLE_STAY: f64 = 0.7;
+/// ...and fades out over this long.
+const BUBBLE_OUT: f64 = 0.25;
+
+/// Where the view is, said beside the scroll bar's thumb while the reader scrolls.
+pub struct Bubble {
+    /// How far the reader had scrolled (`Reader::travel`) when last seen.
+    travel: f32,
+    /// When this bout of scrolling started, and when the view last moved.
+    since: f64,
+    moved: f64,
+    /// What it says, and for which place.
+    text: Option<(Position, String)>,
+}
+
+impl Default for Bubble {
+    /// Not shown until the reader scrolls.
+    fn default() -> Self {
+        Self { travel: 0.0, since: f64::NEG_INFINITY, moved: f64::NEG_INFINITY, text: None }
+    }
+}
+
+impl Bubble {
+    /// How opaque it is at `now`: fading in from `since`, whole while the view moves, gone a while after.
+    pub fn opacity(since: f64, moved: f64, now: f64) -> f32 {
+        let shown = ((now - since) / BUBBLE_IN).clamp(0.0, 1.0);
+        let going = (1.0 - (now - moved - BUBBLE_STAY) / BUBBLE_OUT).clamp(0.0, 1.0);
+        (shown.min(going)) as f32
+    }
+}
+
+/// "Page 23 · Al-Baqarah · Juz 2": what the window's title says of a place, in a line.
+pub fn where_text(at: &Position, chapters: &[Chapter], juzs: &[Juz]) -> String {
+    let mut parts = Vec::new();
+    if at.page > 0 {
+        parts.push(format!("Page {}", at.page));
+    }
+    parts.push(find_chapter(chapters, at.at.chapter).map_or_else(|| format!("Surah {}", at.at.chapter), |c| c.name_simple.clone()));
+    parts.extend(juz_of(juzs, at.at.chapter, at.at.verse).map(|j| format!("Juz {j}")));
+    parts.join(" · ")
+}
 
 /// A child `Ui` for a column of widgets starting at `top`, clipped to `area`.
 fn section(ui: &mut Ui, space: Space, top: f32) -> Ui {
@@ -139,6 +185,44 @@ impl Reader {
         if reload {
             self.reload(ui.ctx(), env);
         }
+    }
+
+    /// While the reader scrolls (and a moment after), where the view is, in a bubble left of the scroll bar's
+    /// `thumb`, level with it.
+    pub(super) fn where_bubble(&mut self, ctx: &egui::Context, env: &Env<'_>, thumb: Option<Rect>, area: Rect) {
+        let now = ctx.input(|i| i.time);
+        let bubble = &mut self.bubble;
+        if self.travel != bubble.travel {
+            // Moving again after it had gone: a new bout.
+            if Bubble::opacity(bubble.since, bubble.moved, now) <= 0.0 {
+                bubble.since = now;
+            }
+            (bubble.travel, bubble.moved) = (self.travel, now);
+        }
+        let opacity = Bubble::opacity(bubble.since, bubble.moved, now);
+        let (Some(thumb), Some(at)) = (thumb, self.position) else { return };
+        if opacity <= 0.0 {
+            return;
+        }
+        // Fading in, staying, or fading out: a frame when it next changes.
+        let next = if now - bubble.moved < BUBBLE_STAY { BUBBLE_STAY - (now - bubble.moved) } else { 0.0 };
+        ctx.request_repaint_after_secs(if opacity < 1.0 { 0.0 } else { next as f32 });
+        if bubble.text.as_ref().is_none_or(|(p, _)| *p != at) {
+            bubble.text = Some((at, where_text(&at, env.chapters, env.juzs)));
+        }
+        let Some((_, text)) = &bubble.text else { return };
+        let colors = env.colors;
+        let mut painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("reader-where")));
+        painter.set_opacity(opacity);
+        let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(14.0), colors.fg);
+        let size = galley.size() + vec2(24.0, 12.0);
+        let y = thumb.center().y.clamp(area.top() + size.y / 2.0 + 4.0, area.bottom() - size.y / 2.0 - 4.0);
+        let rect = Rect::from_center_size(pos2(thumb.left() - 10.0 - size.x / 2.0, y), size);
+        let radius = CornerRadius::same(10);
+        let shadow = egui::Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(36) };
+        painter.add(shadow.as_shape(rect, radius));
+        painter.rect(rect, radius, colors.card, Stroke::new(1.0, colors.border), StrokeKind::Inside);
+        painter.galley(rect.center() - galley.size() / 2.0, galley, colors.fg);
     }
 
     pub(super) fn bottom_chrome(

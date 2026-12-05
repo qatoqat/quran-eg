@@ -682,3 +682,51 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
     assert_eq!((super::fade_in(0.0), super::fade_in(super::FADE_IN), super::fade_in(9.0)), (0.0, 1.0, 1.0));
     assert!(super::fade_in(super::FADE_IN / 2.0) > 0.75);
 }
+
+#[test]
+fn while_scrolling_a_bubble_by_the_scroll_bar_says_where_the_view_is() {
+    use super::chrome::{Bubble, where_text};
+    use quran_core::view::Position;
+    let chapter: quran_core::api::Chapter = serde_json::from_value(json!({
+        "id": 2, "revelation_place": "madinah", "revelation_order": 87, "bismillah_pre": true,
+        "name_simple": "Al-Baqarah", "name_complex": "Al-Baqarah", "name_arabic": "البقرة",
+        "verses_count": 286, "translated_name": { "name": "The Cow" }
+    }))
+    .unwrap();
+    let juz = |n: u8, range: &str| -> quran_core::api::Juz {
+        serde_json::from_value(json!({ "id": n, "juz_number": n, "verse_mapping": { "2": range } })).unwrap()
+    };
+    let at = Position { at: WordRef { chapter: 2, verse: 150, word: 3 }, page: 23, top: false };
+    assert_eq!(where_text(&at, &[chapter], &[juz(1, "1-141"), juz(2, "142-252")]), "Page 23 · Al-Baqarah · Juz 2");
+    // What is not known yet is left out (the surah by its number).
+    assert_eq!(where_text(&Position { page: 0, ..at }, &[], &[]), "Surah 2");
+
+    // Fading in as the scrolling starts, whole while it goes on, gone a moment after it stops.
+    let (since, moved) = (10.0, 12.0);
+    assert_eq!(Bubble::opacity(since, since, since), 0.0);
+    assert!(Bubble::opacity(since, since, since + 0.06) > 0.4);
+    assert_eq!(Bubble::opacity(since, moved, moved), 1.0);
+    assert_eq!(Bubble::opacity(since, moved, moved + 0.6), 1.0, "still there just after");
+    assert!((0.0..1.0).contains(&Bubble::opacity(since, moved, moved + 0.8)));
+    assert_eq!(Bubble::opacity(since, moved, moved + 1.0), 0.0);
+    // Never shown before the reader scrolls.
+    assert_eq!(Bubble::opacity(f64::NEG_INFINITY, f64::NEG_INFINITY, 3.0), 0.0);
+
+    // In a view: the wheel shows it, left of the scroll bar; still, it goes.
+    let mut bench = Bench::new(sixty_verses());
+    bench.frames(3);
+    let bubble = |out: &egui::FullOutput| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Page ") => Some(t.pos),
+            _ => None,
+        })
+    };
+    assert!(bubble(&bench.frame(Vec::new())).is_none());
+    let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel };
+    bench.frame(vec![egui::Event::PointerMoved(Pos2::new(500.0, 400.0)), wheel]);
+    bench.frames(10);
+    let at = bubble(&bench.frame(Vec::new())).expect("shown while scrolling");
+    assert!(at.x < 1000.0 - 10.0 - 20.0 && at.y > 0.0 && at.y < 800.0, "{at:?}");
+    bench.frames(90);
+    assert!(bubble(&bench.frame(Vec::new())).is_none(), "gone a moment after");
+}
