@@ -115,18 +115,16 @@ fn verses_by_chapter() {
     let w = &v1.words[0];
     assert_eq!(w.id, 1);
     assert_eq!(w.position, 1);
-    assert_eq!(w.char_type_name, "word");
+    assert_eq!(w.char_type_name, CharType::Word);
     assert!(!w.is_end_marker());
     assert_eq!(w.text_uthmani.as_deref(), Some("بِسْمِ"));
     assert_eq!(w.text.as_deref(), Some("بِسْمِ"));
-    assert_eq!(w.audio_url.as_deref(), Some("wbw/001_001_001.mp3"));
     assert_eq!(w.page_number, Some(1));
     assert_eq!(w.line_number, Some(2));
     assert_eq!(
         w.translation,
         Some(WordText {
             text: Some("In (the) name".into()),
-            language_name: Some("english".into())
         })
     );
     assert_eq!(
@@ -136,9 +134,8 @@ fn verses_by_chapter() {
 
     let end = v1.words.last().unwrap();
     assert!(end.is_end_marker());
-    assert_eq!(end.char_type_name, "end");
+    assert_eq!(end.char_type_name, CharType::End);
     assert_eq!(end.text.as_deref(), Some("١"));
-    assert_eq!(end.audio_url, None, "end marker has null audio");
     assert_eq!(
         end.translation.as_ref().unwrap().text.as_deref(),
         Some("(1)")
@@ -173,7 +170,6 @@ fn verses_by_chapter() {
         t.resource_name.as_deref(),
         Some("Dr. Mustafa Khattab, The Clear Quran")
     );
-    assert_eq!(t.language_name.as_deref(), Some("english"));
     assert_eq!(v1.translations[1].resource_id, 20);
 
     let kh_1_2 = &r.verses[1].translations[0];
@@ -412,7 +408,7 @@ fn missing_optional_fields_are_fine() {
     // Translation without id / resource_name / language_name.
     let t: Translation =
         serde_json::from_str(r#"{"resource_id": 131, "text": "Praise be to Allah"}"#).unwrap();
-    assert_eq!((t.id, t.resource_name, t.language_name), (None, None, None));
+    assert_eq!((t.id, t.resource_name), (None, None));
 
     // Chapter without pages; translated_name without language_name.
     let c: Chapter = serde_json::from_str(

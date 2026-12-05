@@ -38,13 +38,27 @@ pub struct ChapterResponse {
     pub chapter: Chapter,
 }
 
-/// `text`/`language_name` pair used for word translation & transliteration.
+/// A word's translation or transliteration (its `language_name`, the same for
+/// every word, is not kept).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WordText {
     #[serde(default)]
     pub text: Option<String>,
-    #[serde(default)]
-    pub language_name: Option<String>,
+}
+
+/// What a [`Word`] is, from its `char_type_name`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum CharType {
+    #[default]
+    Word,
+    /// The ayah number marker.
+    End,
+    Pause,
+    Sajdah,
+    RubElHizb,
+    #[serde(other)]
+    Other,
 }
 
 /// Read by hand ([`Word::deserialize`]): the API repeats a word's `line_number`.
@@ -53,7 +67,7 @@ pub struct Word {
     pub id: u32,
     pub position: u16,
     /// `"word"`, `"end"` (ayah number marker), `"pause"`, `"sajdah"`, `"rub-el-hizb"`.
-    pub char_type_name: String,
+    pub char_type_name: CharType,
     #[serde(default)]
     pub text_uthmani: Option<String>,
     #[serde(default)]
@@ -62,8 +76,6 @@ pub struct Word {
     pub text_imlaei: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
-    #[serde(default)]
-    pub audio_url: Option<String>,
     #[serde(default)]
     pub page_number: Option<u16>,
     #[serde(default)]
@@ -108,7 +120,6 @@ enum WordKey {
     TextIndopak,
     TextImlaei,
     Text,
-    AudioUrl,
     PageNumber,
     LineNumber,
     Translation,
@@ -146,7 +157,6 @@ impl<'de> Deserialize<'de> for Word {
                         WordKey::TextIndopak => w.text_indopak = map.next_value()?,
                         WordKey::TextImlaei => w.text_imlaei = map.next_value()?,
                         WordKey::Text => w.text = map.next_value()?,
-                        WordKey::AudioUrl => w.audio_url = map.next_value()?,
                         WordKey::PageNumber => w.page_number = map.next_value()?,
                         WordKey::LineNumber => w.line_number = map.next_value()?,
                         WordKey::Translation => w.translation = map.next_value()?,
@@ -175,7 +185,7 @@ impl<'de> Deserialize<'de> for Word {
 
 impl Word {
     pub fn is_end_marker(&self) -> bool {
-        self.char_type_name == "end"
+        self.char_type_name == CharType::End
     }
 }
 
@@ -188,8 +198,6 @@ pub struct Translation {
     pub text: String,
     #[serde(default)]
     pub resource_name: Option<String>,
-    #[serde(default)]
-    pub language_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
