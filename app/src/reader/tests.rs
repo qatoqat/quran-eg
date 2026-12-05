@@ -58,6 +58,16 @@ impl Bench {
         let settings = Settings::default();
         let colors = Colors::of(&settings, false);
         let mut fonts = FontStore::new(&ctx, Vec::new(), None);
+        // Every font is asked for and has failed before the first frame: pages wait for no font on its way.
+        let set = quran_core::fonts::FontSet::of(settings.mushaf_font);
+        let _ = (fonts.fallback(), fonts.ornaments(), (1..=8).map(|page| fonts.page(set, page)).count());
+        for _ in 0..1000 {
+            fonts.poll();
+            if !fonts.loading(true, true) && (1..=8).all(|page| !fonts.page_loading(set, page)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         // Nothing listens here: a request that slipped through would fail at once.
         let client = Client::new("http://127.0.0.1:9");
         let total = verses.len() as u32;
@@ -342,7 +352,8 @@ fn memorizing_hides_the_ayahs_words_in_their_places_and_lays_out_nothing_again()
     let mut bench = Bench::new(sixty_verses());
     bench.settings.show_page_translation = true;
     bench.reader.scroll = 700.0;
-    bench.frames(8);
+    // (Its pages fade in over FADE_IN: frames of 1/60 s.)
+    bench.frames(14);
     let em = bench.reader.metrics_now(&bench.settings, &bench.colors).em;
     let before = bench.layout();
     let shown = bench.frame(Vec::new());
@@ -531,4 +542,41 @@ fn a_sheet_waits_a_while_for_a_font_on_its_way() {
     assert_eq!(font_wait(false, &mut since, 9.0), None);
     assert_eq!(since, None);
     assert_eq!(font_wait(true, &mut since, 10.0), Some(super::FONT_WAIT));
+}
+
+#[test]
+fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
+    let mut bench = Bench::new(sixty_verses());
+    bench.frames(2);
+    // The end of the first page and the start of the second in view, each laid out.
+    bench.reader.scroll = bench.reader.top_height + bench.reader.blocks[0].height - 300.0;
+    bench.frames(2);
+    assert!(bench.reader.blocks[..2].iter().all(|b| b.placed.is_some() && b.bare && b.shown.is_some()), "no font can come: shown bare");
+    let view = 800.0;
+    for block in &mut bench.reader.blocks {
+        (block.shown, block.bare) = (None, false);
+    }
+    // The first is ready, the second still waits for its sheet: neither is shown.
+    bench.reader.blocks[0].bare = true;
+    bench.reader.reveal(1.0, view, true);
+    assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
+    // Both ready, but the scale they share still changing: not yet.
+    bench.reader.blocks[1].bare = true;
+    bench.reader.reveal(1.1, view, false);
+    assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
+    bench.reader.reveal(1.2, view, true);
+    assert_eq!(bench.reader.blocks.iter().map(|b| b.shown).collect::<Vec<_>>()[..2], [Some(1.2), Some(1.2)]);
+    // A page out of view is shown as soon as it is ready, whatever those in view wait for.
+    let far = bench.reader.blocks.len() - 1;
+    bench.reader.blocks[0].shown = None;
+    bench.reader.blocks[0].bare = false;
+    let placed = bench.reader.blocks[1].placed.take();
+    let block = &mut bench.reader.blocks[far];
+    (block.bare, block.placed) = (true, placed);
+    bench.reader.reveal(2.0, view, true);
+    assert_eq!((bench.reader.blocks[0].shown, bench.reader.blocks[far].shown), (None, Some(2.0)));
+
+    // Fading in: from nothing to whole over FADE_IN, fast at first.
+    assert_eq!((super::fade_in(0.0), super::fade_in(super::FADE_IN), super::fade_in(9.0)), (0.0, 1.0, 1.0));
+    assert!(super::fade_in(super::FADE_IN / 2.0) > 0.75);
 }

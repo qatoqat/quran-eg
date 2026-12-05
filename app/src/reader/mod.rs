@@ -58,6 +58,8 @@ pub const LOOSE_GAP: f32 = 0.1;
 const MAX_PX_PER_EM: f32 = 192.0;
 /// A sheet is redrawn at a new size once the size has stayed put this long.
 const RESIZE_SETTLE: f64 = 0.15;
+/// How long a page takes to fade in once it is shown.
+const FADE_IN: f64 = 0.15;
 /// How long a page's sheet waits for a font still on its way (a page font, the fallback text font, the banner's
 /// ornaments) before it is drawn without it: drawn sooner, its words would change shape and place when the font came.
 const FONT_WAIT: f64 = 1.5;
@@ -111,6 +113,12 @@ fn metrics_for(s: &Settings, muted: egui::Color32, column: f32, widest: Option<f
         tooltip,
         muted,
     }
+}
+
+/// How opaque a page is `since` seconds after it was shown: fading in over [`FADE_IN`], fast then slower (ease-out).
+fn fade_in(since: f64) -> f32 {
+    let t = (since / FADE_IN).clamp(0.0, 1.0) as f32;
+    1.0 - (1.0 - t).powi(3)
 }
 
 type Fetched = (u64, u32, Result<VersesResponse, String>);
@@ -486,9 +494,11 @@ impl Reader {
             self.scroll = crate::dev::autoscroll(&ctx, self.scroll, (total - view).max(0.0));
         }
         // A new scale shows up in the widest line only after placing: go again.
-        if self.metrics(env) != metrics {
+        let stable = self.metrics(env) == metrics;
+        if !stable {
             ctx.request_repaint();
         }
+        self.reveal(ctx.input(|i| i.time), view, stable);
 
         let mut open = None;
         let space = Space { area, column };
@@ -535,11 +545,12 @@ impl Reader {
         let Space { area, column } = space;
         let painter = ui.painter_at(area);
         let hover = ui.rect_contains_pointer(area).then(|| ui.input(|i| i.pointer.hover_pos())).flatten();
-        let shade = self.veil.shade(ui.input(|i| i.time));
+        let now = ui.input(|i| i.time);
+        let shade = self.veil.shade(now);
         // Memorizing hides the translations where they are: laid out as ever, drawn faded or not at all (untouchable).
         let notes = shade.map_or(1.0, |s| s.notes());
-        let canvas = paint::Canvas {
-            painter: &painter,
+        let mut canvas = paint::Canvas {
+            painter: painter.clone(),
             colors: env.colors,
             metrics,
             chapters: env.chapters,
@@ -563,6 +574,13 @@ impl Reader {
             y += self.blocks[i].height;
             let block = &self.blocks[i];
             let Some(placed) = block.placed.as_ref().filter(|_| top < area.bottom() && y > area.top()) else { continue };
+            // A page not shown yet is not painted: the background, until it fades in.
+            let Some(shown) = block.shown else { continue };
+            let opacity = fade_in(now - shown);
+            if opacity < 1.0 {
+                ui.ctx().request_repaint();
+            }
+            canvas.painter.set_opacity(opacity);
             let pill = canvas.page(pos2(left, top), block, placed);
             // The page number opens the page on its own.
             if let Some(page) = block.page.page.filter(|p| pill.intersects(area) && self.view != View::Page(*p)) {
@@ -583,7 +601,7 @@ impl Reader {
             let builder = egui::UiBuilder::new().max_rect(rect).id_salt(("translations", block.key));
             let builder = if notes <= 0.0 { builder.invisible() } else { builder };
             let mut child = ui.new_child(builder.layout(egui::Layout::top_down(egui::Align::Min)));
-            child.multiply_opacity(notes);
+            child.multiply_opacity(notes * opacity);
             child.set_clip_rect(area);
             if let Some(to) = verses::show(&mut child, env, &mut self.notes, &list) {
                 *open = Some(to);

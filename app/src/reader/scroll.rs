@@ -223,6 +223,36 @@ impl Reader {
         }
     }
 
+    /// Show the pages that are ready to be shown: laid out, with their sheet (or none to come). Those in view
+    /// appear together, once the scale they share has settled (`stable`), so none is shown at a size about to
+    /// change; each fades in from when it is shown (see `fade_in`).
+    pub(super) fn reveal(&mut self, now: f64, view: f32, stable: bool) {
+        if !stable {
+            return;
+        }
+        let view_top = self.scroll - self.top_height;
+        let (mut top, mut in_view, mut waiting) = (0.0, Vec::new(), false);
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            let (block_top, bottom) = (top, top + block.height);
+            top = bottom;
+            if block.shown.is_some() {
+                continue;
+            }
+            let ready = block.placed.is_some() && (block.sheet.is_some() || block.bare);
+            if bottom > view_top && block_top < view_top + view {
+                in_view.push(i);
+                waiting |= !ready;
+            } else if ready {
+                block.shown = Some(now);
+            }
+        }
+        if !waiting {
+            for i in in_view {
+                self.blocks[i].shown = Some(now);
+            }
+        }
+    }
+
     /// Start drawing block `i`'s sheet if the one it has isn't what is wanted now.
     fn request_sheet(&mut self, i: usize, ctx: &egui::Context, env: &mut Env<'_>, set: FontSet, now: f64) {
         let block = &mut self.blocks[i];
@@ -254,8 +284,10 @@ impl Reader {
             // (A single-colour font has nothing to make more vivid.)
             glow: if set.coloured() && env.settings.pointer.enabled { env.settings.pointer.glow.min(10) } else { 0 },
         };
+        // No font at all, and none on its way: the page is shown without a sheet, its words as marked boxes.
+        block.bare = !spec.fonts.contains(&true) && !pending;
         if !spec.fonts.contains(&true) || spec.px_per_em <= 0.0 {
-            return; // nothing to draw with yet: placeholders
+            return; // nothing to draw with (yet)
         }
         if block.sheet.as_ref().is_some_and(|s| s.spec == spec) || block.drawing(&spec) {
             return;

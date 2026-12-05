@@ -138,12 +138,16 @@ pub struct Block {
     pub natural: Option<f32>,
     /// Since when its sheet has waited for a font on its way (see `scroll::font_wait`).
     pub font_wait: Option<f64>,
+    /// When it was first shown, laid out and drawn (it fades in from then); until then it is not painted at all.
+    pub shown: Option<f64>,
+    /// It has no font to draw a sheet with and none is coming: shown without one.
+    pub bare: bool,
 }
 
 impl Block {
     pub fn new(key: BlockKey, page: Rc<PageBlock>, height: f32) -> Self {
         let cells = cell_count(&page);
-        Self { key, page, cells, height, below: 0.0, placed: None, sheet: None, job: None, asked: web_time::Instant::now(), natural: None, font_wait: None }
+        Self { key, page, cells, height, below: 0.0, placed: None, sheet: None, job: None, asked: web_time::Instant::now(), natural: None, font_wait: None, shown: None, bare: false }
     }
 
     pub fn has_bismillah(&self) -> bool {
@@ -154,6 +158,7 @@ impl Block {
     pub fn release(&mut self) {
         self.placed = None;
         self.sheet = None;
+        self.shown = None;
         self.cancel_job();
     }
 

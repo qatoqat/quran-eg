@@ -142,7 +142,8 @@ pub fn placeholder(painter: &Painter, c: &Colors, centre: Pos2, width: f32, em: 
 pub type Tip = (Rect, Vec<(String, bool)>);
 
 pub struct Canvas<'a> {
-    pub painter: &'a Painter,
+    /// (Its opacity is the page's, as it fades in.)
+    pub painter: Painter,
     pub colors: &'a Colors,
     pub metrics: &'a Metrics,
     pub chapters: &'a [Chapter],
@@ -335,7 +336,7 @@ impl Canvas<'_> {
                 let ink = if ringed { c.accent } else { c.fg };
                 let right = centre + sprite.advance * m.em / 2.0;
                 if ringed {
-                    let baseline = ring(self.painter, pos2(centre, middle), sprite, m.em, ink);
+                    let baseline = ring(&self.painter, pos2(centre, middle), sprite, m.em, ink);
                     self.sprite(mesh, sprite, right, baseline, ink, Fade::WHOLE);
                 } else {
                     self.sprite(mesh, sprite, right, baseline, ink, Fade::all(alpha));
@@ -351,8 +352,10 @@ impl Canvas<'_> {
                 let font = FontId::proportional(m.em * 0.45);
                 self.faded(alpha).text(pos2(centre, middle), Align2::CENTER_CENTER, MISSING_WORD, font, c.muted);
             }
-            // No font yet (or the sprite is on its way): a marked box where the word will be.
-            _ => placeholder(&self.faded(alpha), c, pos2(centre, middle), word.width, m.em),
+            // No font can come: a marked box where the word is. (A word a page's sheet lacks, the page having grown,
+            // shows once the sheet drawn with it comes.)
+            _ if sheet.is_none() => placeholder(&self.faded(alpha), c, pos2(centre, middle), word.width, m.em),
+            _ => {}
         }
         let slot = Rect::from_min_size(pos2(left, top), vec2(word.width, m.line_height()));
         if let Some(at) = at {
