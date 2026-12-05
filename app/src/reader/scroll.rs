@@ -240,28 +240,33 @@ impl Reader {
 
     /// Show the pages that are ready to be shown: laid out, with their sheet (or none to come). Those in view
     /// appear together, once the scale they share has settled (`stable`), so none is shown at a size about to
-    /// change; each fades in from when it is shown (see `fade_in`).
+    /// change; when none is in view yet (the view opened, or a jump), also once the pages near it being drawn are,
+    /// as they may change the scale too. Each fades in from when it is shown (see `fade_in`).
     pub(super) fn reveal(&mut self, now: f64, view: f32, stable: bool) {
         if !stable {
             return;
         }
         let view_top = self.scroll - self.top_height;
-        let (mut top, mut in_view, mut waiting) = (0.0, Vec::new(), false);
+        let (mut top, mut in_view, mut waiting, mut seen, mut drawing) = (0.0, Vec::new(), false, false, false);
         for (i, block) in self.blocks.iter_mut().enumerate() {
             let (block_top, bottom) = (top, top + block.height);
             top = bottom;
+            let visible = bottom > view_top && block_top < view_top + view;
             if block.shown.is_some() {
+                seen |= visible;
                 continue;
             }
             let ready = block.placed.is_some() && (block.sheet.is_some() || block.bare);
-            if bottom > view_top && block_top < view_top + view {
+            if visible {
                 in_view.push(i);
                 waiting |= !ready;
             } else if ready {
                 block.shown = Some(now);
+            } else {
+                drawing |= block.job.is_some() && bottom >= view_top - view && block_top <= view_top + 2.0 * view;
             }
         }
-        if !waiting {
+        if !waiting && (seen || !drawing) {
             for i in in_view {
                 self.blocks[i].shown = Some(now);
             }

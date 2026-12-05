@@ -566,7 +566,7 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
     bench.reader.scroll = bench.reader.top_height + bench.reader.blocks[0].height - 300.0;
     bench.frames(2);
     assert!(bench.reader.blocks[..2].iter().all(|b| b.placed.is_some() && b.bare && b.shown.is_some()), "no font can come: shown bare");
-    let view = 800.0;
+    let view = 1200.0;
     for block in &mut bench.reader.blocks {
         (block.shown, block.bare) = (None, false);
     }
@@ -578,6 +578,19 @@ fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
     bench.reader.blocks[1].bare = true;
     bench.reader.reveal(1.1, view, false);
     assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
+    // Nothing in view shown yet: the page below, being drawn, may change the scale too: waited for.
+    let spec = super::blocks::Spec {
+        px_per_em: 50.0,
+        palette: crate::glyphs::Palette::Light,
+        set: quran_core::fonts::FontSet::V4Colr,
+        fonts: [true; 4],
+        content: 0,
+        glow: 0,
+    };
+    bench.reader.blocks[2].job = Some((spec, Default::default()));
+    bench.reader.reveal(1.15, view, true);
+    assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
+    bench.reader.blocks[2].job = None;
     bench.reader.reveal(1.2, view, true);
     assert_eq!(bench.reader.blocks.iter().map(|b| b.shown).collect::<Vec<_>>()[..2], [Some(1.2), Some(1.2)]);
     // A page out of view is shown as soon as it is ready, whatever those in view wait for.
