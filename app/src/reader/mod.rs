@@ -175,6 +175,11 @@ pub struct Reader {
     seen_height: f32,
     /// Memorizing: what it hides, and the words clicked to show them.
     veil: hifz::Veil,
+    /// How far the reader has moved the view, all told (wheel, keys, the scroll bar, the autoscroll), down positive;
+    /// not what moves it to keep a line in place, nor a position gone to.
+    travel: f32,
+    /// How fast that is.
+    pace: scroll::Pace,
 }
 
 impl Reader {
@@ -299,6 +304,8 @@ impl Reader {
             quiet: false,
             seen_height: 0.0,
             veil: hifz::Veil::default(),
+            travel: 0.0,
+            pace: scroll::Pace::default(),
         }
     }
 
@@ -483,7 +490,9 @@ impl Reader {
 
         self.open_pending(&ctx, env, &metrics);
         if !self.quiet {
+            let before = self.scroll;
             self.scroll_input(ui, area);
+            self.travel += self.scroll - before;
         }
         self.place_near(&ctx, env, &metrics, view);
         let pages: f32 = self.blocks.iter().map(|b| b.height).sum();
@@ -491,7 +500,9 @@ impl Reader {
         self.scroll = self.scroll.clamp(0.0, (total - view).max(0.0));
         #[cfg(not(target_arch = "wasm32"))]
         if !self.quiet {
+            let before = self.scroll;
             self.scroll = crate::dev::autoscroll(&ctx, self.scroll, (total - view).max(0.0));
+            self.travel += self.scroll - before;
         }
         // A new scale shows up in the widest line only after placing: go again.
         let stable = self.metrics(env) == metrics;
@@ -517,6 +528,7 @@ impl Reader {
         }
         self.bottom_chrome(ui, env, space, pages_top + pages, &mut open);
         if let Some(offset) = crate::kit::scroll_bar(ui, env.colors, area, self.scroll, total) {
+            self.travel += offset - self.scroll;
             (self.scroll, self.touched) = (offset, true);
         }
 

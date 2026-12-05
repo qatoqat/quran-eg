@@ -545,6 +545,53 @@ fn a_sheet_waits_a_while_for_a_font_on_its_way() {
 }
 
 #[test]
+fn pages_flying_past_are_not_drawn_until_the_view_slows_down() {
+    use super::scroll::{Pace, draw_order, near};
+    let (frame, limit) = (1.0 / 60.0, 8000.0);
+    let mut pace = Pace::default();
+    let mut travel = 0.0;
+    // Reading speed (600 points a second, an autoscroll): drawn every frame, drawn ahead below.
+    for k in 0..60 {
+        travel += 10.0;
+        assert!(pace.update(k as f64 * frame, travel, limit));
+    }
+    assert!(pace.wait(1.0).is_none());
+    let lead = pace.lead(800.0);
+    assert!((lead - 180.0).abs() < 5.0, "{lead}");
+    assert_eq!(near(1000.0, 800.0, lead), (200.0 + lead, 2600.0 + lead), "a view above and two below, moved on");
+    // A fling (12000 points a second): nothing drawn while it lasts...
+    let mut now = 59.0 * frame;
+    for _ in 0..30 {
+        now += frame;
+        travel += 200.0;
+        assert!(!pace.update(now, travel, limit));
+    }
+    assert_eq!(pace.lead(800.0), 400.0, "at most half a view ahead");
+    // ...nor until it has settled a moment, the view at rest; then drawn.
+    let stopped = now;
+    now += frame;
+    assert!(!pace.update(now, travel, limit));
+    assert!(pace.wait(now).is_some_and(|w| w > 0.0 && w <= 0.12));
+    now = stopped + 0.13;
+    assert!(pace.update(now, travel, limit) && pace.wait(now).is_none());
+    assert!(pace.lead(800.0).abs() < 50.0, "at rest, no lead");
+    // A jump (the scroll bar clicked, a key) counts as flying past.
+    now += frame;
+    travel -= 5000.0;
+    assert!(!pace.update(now, travel, limit));
+    // Drawn first: the pages in view, then those the way the view goes, then the others.
+    let mut gaps = [300.0, 0.0, -100.0, 900.0, -50.0];
+    gaps.sort_by(|a, b| draw_order(*a, 10.0).total_cmp(&draw_order(*b, 10.0)));
+    assert_eq!(gaps, [0.0, -50.0, -100.0, 300.0, 900.0]);
+    // (Going up, those above count as ahead.)
+    gaps.sort_by(|a, b| draw_order(*a, -10.0).total_cmp(&draw_order(*b, -10.0)));
+    assert_eq!(gaps, [0.0, -50.0, -100.0, 300.0, 900.0]);
+    let mut gaps = [200.0, -300.0];
+    gaps.sort_by(|a, b| draw_order(*a, -10.0).total_cmp(&draw_order(*b, -10.0)));
+    assert_eq!(gaps, [-300.0, 200.0]);
+}
+
+#[test]
 fn a_page_on_screen_keeps_its_scale_while_a_wider_line_elsewhere_shrinks_the_rest() {
     use super::scroll::held;
     // Not on screen: the widest line known.

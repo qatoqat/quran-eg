@@ -17,6 +17,72 @@ use super::{Env, FONT_WAIT, MAX_PX_PER_EM, RESIZE_SETTLE, Reader};
 use crate::glyphs::Palette;
 use crate::task;
 
+/// Pages fly past when one goes by in less than this (seconds): their sheets are not drawn then.
+const FLYING: f32 = 0.175;
+/// Once the view no longer flies, sheets wait this long more (seconds) before they are drawn.
+const SETTLE: f64 = 0.12;
+/// Pages are drawn ahead in the direction of the scroll by this long's travel (seconds; at most half a view), and
+/// as much fewer behind.
+const LEAD: f32 = 0.3;
+/// How soon (seconds) the smoothed speed follows the scroll.
+const SMOOTH: f32 = 0.1;
+
+/// How fast the reader scrolls the view: pages flying past are not drawn, and pages are drawn ahead the way it goes.
+#[derive(Default)]
+pub(super) struct Pace {
+    /// How far the reader had moved the view (`Reader::travel`), and when.
+    last: Option<(f64, f32)>,
+    /// The speed, smoothed: points a second, down positive.
+    velocity: f32,
+    /// Until when sheets wait.
+    hold: f64,
+}
+
+impl Pace {
+    /// Take in how far the reader has moved the view by `now`. Whether pages may be drawn: not while it moves faster
+    /// than `limit` points a second (a jump counts), nor for [`SETTLE`] after.
+    pub fn update(&mut self, now: f64, travel: f32, limit: f32) -> bool {
+        if let Some((then, was)) = self.last {
+            let dt = (now - then) as f32;
+            let speed = if dt > 0.0 { (travel - was) / dt } else if travel != was { f32::INFINITY } else { 0.0 };
+            if speed.abs() > limit {
+                self.hold = now + SETTLE;
+            }
+            // (At rest it is at rest: no frame may come to let a smoothed speed die down.)
+            if speed == 0.0 {
+                self.velocity = 0.0;
+            } else if dt > 0.0 {
+                self.velocity += (speed - self.velocity) * (1.0 - (-dt / SMOOTH).exp());
+            }
+        }
+        self.last = Some((now, travel));
+        now >= self.hold
+    }
+
+    /// How long until pages may be drawn, if they may not now.
+    pub fn wait(&self, now: f64) -> Option<f64> {
+        (self.hold > now).then_some(self.hold - now)
+    }
+
+    /// How far (points) the pages drawn are shifted the way the view goes: down positive.
+    pub fn lead(&self, view: f32) -> f32 {
+        (self.velocity * LEAD).clamp(-0.5 * view, 0.5 * view)
+    }
+}
+
+/// The span (from the top of the pages) whose pages are laid out and drawn, for a view `view` high whose top is
+/// at `view_top`: a view above it and two below, shifted by `lead` the way it goes.
+pub(super) fn near(view_top: f32, view: f32, lead: f32) -> (f32, f32) {
+    (view_top - view + lead, view_top + 2.0 * view + lead)
+}
+
+/// The order pages near the view are drawn in: those in it first, then by how far they are, those the way it goes
+/// before the others. `gap`: how far the page is from the view (0 in it, negative above).
+pub(super) fn draw_order(gap: f32, lead: f32) -> f32 {
+    let ahead = if lead < 0.0 { gap <= 0.0 } else { gap >= 0.0 };
+    gap.abs() * if ahead { 1.0 } else { 2.0 }
+}
+
 /// Where the top of the viewport is inside a page.
 enum Anchor {
     /// This far (0..=1) down a row.
@@ -207,6 +273,16 @@ impl Reader {
 
         let set = FontSet::of(env.settings.mushaf_font);
         let now = ctx.input(|i| i.time);
+        // Flying past pages faster than one in FLYING: none is drawn until the view slows down.
+        let page = anchor.as_ref().map_or(view, |(i, _)| self.blocks[*i].height - self.blocks[*i].below).max(view * 0.5);
+        let may_draw = self.pace.update(now, self.travel, page / FLYING);
+        if let Some(wait) = self.pace.wait(now) {
+            ctx.request_repaint_after_secs(wait as f32);
+        }
+        let lead = self.pace.lead(view);
+        let (from, to) = near(view_top, view, lead);
+        let rest = near(view_top, view, 0.0);
+        let mut wanted = Vec::new();
         let px = |m: &Metrics| ((m.em * ctx.pixels_per_point()).min(MAX_PX_PER_EM) * 4.0).round() / 4.0;
         let px_per_em = px(m);
         if px_per_em != self.px_per_em {
@@ -217,8 +293,10 @@ impl Reader {
         let mut top = 0.0;
         for i in 0..self.blocks.len() {
             let height = self.blocks[i].height;
-            let near = top + height >= view_top - view && top <= view_top + 2.0 * view;
+            let near = top + height >= from && top <= to;
+            let kept = top + height >= from.min(rest.0) && top <= to.max(rest.1);
             let in_view = top + height > view_top && top < view_top + view;
+            let gap = if in_view { 0.0 } else if top >= view_top { top - view_top - view } else { top + height - view_top };
             top += height;
             let block = &mut self.blocks[i];
             // A page on screen keeps the scale it was shown at while a wider line found on another page shrinks the
@@ -227,8 +305,17 @@ impl Reader {
             if near {
                 let held = block.held.filter(|w| *w != widest);
                 let m = held.map_or(*m, |w| super::metrics_for(env.settings, env.colors.muted, self.column, w));
-                self.request_sheet(i, ctx, env, set, now, px(&m));
+                wanted.push((draw_order(gap, lead), i, px(&m)));
                 place_block(&mut self.blocks[i], ctx, env, &m, set);
+            } else if !kept {
+                // Gone from near the view (with the lead or without) before its sheet was drawn: not drawn after all.
+                block.cancel_job();
+            }
+        }
+        if may_draw {
+            wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, i, px) in wanted {
+                self.request_sheet(i, ctx, env, set, now, px);
             }
         }
 
@@ -247,6 +334,7 @@ impl Reader {
             return;
         }
         let view_top = self.scroll - self.top_height;
+        let (from, to) = near(view_top, view, self.pace.lead(view));
         let (mut top, mut in_view, mut waiting, mut seen, mut drawing) = (0.0, Vec::new(), false, false, false);
         for (i, block) in self.blocks.iter_mut().enumerate() {
             let (block_top, bottom) = (top, top + block.height);
@@ -263,7 +351,7 @@ impl Reader {
             } else if ready {
                 block.shown = Some(now);
             } else {
-                drawing |= block.job.is_some() && bottom >= view_top - view && block_top <= view_top + 2.0 * view;
+                drawing |= block.job.is_some() && bottom >= from && block_top <= to;
             }
         }
         if !waiting && (seen || !drawing) {
@@ -383,18 +471,21 @@ impl Reader {
     }
 
     /// Free the sheets, placements and fonts of pages far from the viewport: a
-    /// quarter of a view outside what `place_near` keeps drawn, so a page
+    /// quarter of a view outside what `place_near` keeps drawn (see `near`), so a page
     /// scrolled back to is drawn again (a few ms on a worker) rather than kept.
     /// A page font goes as soon as its sheet is drawn with it.
     pub(super) fn release_far(&mut self, env: &mut Env<'_>, view: f32) {
         let view_top = self.scroll - self.top_height;
+        // (Both with the lead and without, so a page is not let go and drawn again as the speed changes.)
+        let (lead, rest) = (near(view_top, view, self.pace.lead(view)), near(view_top, view, 0.0));
+        let (from, to) = (lead.0.min(rest.0), lead.1.max(rest.1));
         let set = FontSet::of(env.settings.mushaf_font);
         // Page 1's font (a few dozen kB) draws every Bismillah line and the voice pointer's preview: kept.
         let mut keep: Vec<u16> = vec![1];
         let mut top = 0.0;
         for block in &mut self.blocks {
             let bottom = top + block.height;
-            if bottom < view_top - 1.25 * view || top > view_top + 2.25 * view {
+            if bottom < from - 0.25 * view || top > to + 0.25 * view {
                 block.release();
             } else if block.job.is_some() || !block.sheet.as_ref().is_some_and(|s| s.spec.set == set && s.spec.fonts[0]) {
                 // Its font is still to be drawn with; once in the sheet it is let go.
