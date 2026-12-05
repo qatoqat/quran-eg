@@ -13,9 +13,87 @@ use quran_core::view::{Position, WordRef};
 
 use super::blocks::{self, Block, JobInput, Spec};
 use super::place::{self, Metrics};
-use super::{Env, MAX_PX_PER_EM, RESIZE_SETTLE, Reader};
+use super::{Env, FONT_WAIT, MAX_PX_PER_EM, RESIZE_SETTLE, Reader};
 use crate::glyphs::Palette;
 use crate::task;
+
+/// Pages fly past when one goes by in less than this (seconds): their sheets are not drawn then.
+const FLYING: f32 = 0.175;
+/// Once the view no longer flies, sheets wait this long more (seconds) before they are drawn.
+const SETTLE: f64 = 0.12;
+/// Pages are drawn ahead in the direction of the scroll by this long's travel (seconds; at most half a view), and
+/// as much fewer behind.
+const LEAD: f32 = 0.3;
+/// How soon (seconds) the smoothed speed follows the scroll.
+const SMOOTH: f32 = 0.1;
+/// The speed is measured over at least this long (seconds).
+const WINDOW: f32 = 0.05;
+
+/// How fast the reader scrolls the view: pages flying past are not drawn, and pages are drawn ahead the way it goes.
+#[derive(Default)]
+pub(super) struct Pace {
+    /// How far the reader had moved the view (`Reader::travel`), and when.
+    last: Option<(f64, f32)>,
+    /// The speed, smoothed: points a second, down positive.
+    velocity: f32,
+    /// Until when sheets wait.
+    hold: f64,
+}
+
+impl Pace {
+    /// Take in how far the reader has moved the view by `now`. Whether pages may be drawn: not while it moves faster
+    /// than `limit` points a second (a jump counts), nor for [`SETTLE`] after.
+    pub fn update(&mut self, now: f64, travel: f32, limit: f32) -> bool {
+        let Some((then, was)) = self.last else {
+            self.last = Some((now, travel));
+            return now >= self.hold;
+        };
+        let (dt, moved) = ((now - then) as f32, travel - was);
+        if moved.abs() > limit * FLYING {
+            // A page or more at once: a jump.
+            self.hold = now + SETTLE;
+            self.last = Some((now, travel));
+        } else if dt >= WINDOW {
+            // (Measured over a few frames: one frame's time is too uneven to divide by.)
+            let speed = moved / dt;
+            if speed.abs() > limit {
+                self.hold = now + SETTLE;
+            }
+            // At rest it is at rest: no frame may come to let a smoothed speed die down.
+            self.velocity = if speed == 0.0 { 0.0 } else { self.velocity + (speed - self.velocity) * (1.0 - (-dt / SMOOTH).exp()) };
+            self.last = Some((now, travel));
+        }
+        now >= self.hold
+    }
+
+    /// How long until pages may be drawn, if they may not now.
+    pub fn wait(&self, now: f64) -> Option<f64> {
+        (self.hold > now).then_some(self.hold - now)
+    }
+
+    /// How far the view goes in `secs` seconds at its speed, down (0 going up).
+    pub fn ahead(&self, secs: f32) -> f32 {
+        self.velocity.max(0.0) * secs
+    }
+
+    /// How far (points) the pages drawn are shifted the way the view goes: down positive.
+    pub fn lead(&self, view: f32) -> f32 {
+        (self.velocity * LEAD).clamp(-0.5 * view, 0.5 * view)
+    }
+}
+
+/// The span (from the top of the pages) whose pages are laid out and drawn, for a view `view` high whose top is
+/// at `view_top`: a view above it and two below, shifted by `lead` the way it goes.
+pub(super) fn near(view_top: f32, view: f32, lead: f32) -> (f32, f32) {
+    (view_top - view + lead, view_top + 2.0 * view + lead)
+}
+
+/// The order pages near the view are drawn in: those in it first, then by how far they are, those the way it goes
+/// before the others. `gap`: how far the page is from the view (0 in it, negative above).
+pub(super) fn draw_order(gap: f32, lead: f32) -> f32 {
+    let ahead = if lead < 0.0 { gap <= 0.0 } else { gap >= 0.0 };
+    gap.abs() * if ahead { 1.0 } else { 2.0 }
+}
 
 /// Where the top of the viewport is inside a page.
 enum Anchor {
@@ -49,6 +127,23 @@ fn settled(block: &Block, env: &Env<'_>, set: FontSet) -> bool {
         Some(page) => block.sheet.as_ref().is_some_and(|s| s.spec.fonts[0]) || env.fonts.page_failed(set, page),
         None => block.sheet.is_some(),
     }
+}
+
+/// Whether a sheet should wait for a font still loading (`pending`), and if so for how much longer: from the first
+/// time it waited (`since`, kept between frames) up to [`FONT_WAIT`]. Nothing pending, the wait starts over.
+pub(super) fn font_wait(pending: bool, since: &mut Option<f64>, now: f64) -> Option<f64> {
+    if !pending {
+        *since = None;
+        return None;
+    }
+    let left = *since.get_or_insert(now) + FONT_WAIT - now;
+    (left > 0.0).then_some(left)
+}
+
+/// The widest line (at scale 1) a page on screen is laid out for: the one it was shown with (`kept`), while the
+/// widest line known (`widest`) only grows (the scale only shrinks); else that. `None` in `kept`: not on screen.
+pub(super) fn held(kept: Option<Option<f32>>, widest: Option<f32>) -> Option<Option<f32>> {
+    Some(kept.filter(|w| *w <= widest).unwrap_or(widest))
 }
 
 /// A guess at the height of the translations under a page that hasn't drawn them yet.
@@ -190,19 +285,51 @@ impl Reader {
 
         let set = FontSet::of(env.settings.mushaf_font);
         let now = ctx.input(|i| i.time);
-        let px_per_em = ((m.em * ctx.pixels_per_point()).min(MAX_PX_PER_EM) * 4.0).round() / 4.0;
+        // Flying past pages faster than one in FLYING: none is drawn until the view slows down. (A page: the tallest
+        // laid out, those near the view; a short one, a surah's end, would make reading speed look like flying.)
+        let page = self.blocks.iter().filter_map(|b| b.placed.as_ref()).map(|p| p.height).fold(view * 0.5, f32::max);
+        let may_draw = self.pace.update(now, self.travel, page / FLYING);
+        if let Some(wait) = self.pace.wait(now) {
+            ctx.request_repaint_after_secs(wait as f32);
+        }
+        let lead = self.pace.lead(view);
+        let (from, to) = near(view_top, view, lead);
+        let rest = near(view_top, view, 0.0);
+        let mut wanted = Vec::new();
+        let px = |m: &Metrics| ((m.em * ctx.pixels_per_point()).min(MAX_PX_PER_EM) * 4.0).round() / 4.0;
+        let px_per_em = px(m);
         if px_per_em != self.px_per_em {
             self.px_per_em = px_per_em;
             self.px_changed = now;
         }
+        let widest = self.widest();
         let mut top = 0.0;
         for i in 0..self.blocks.len() {
             let height = self.blocks[i].height;
-            let near = top + height >= view_top - view && top <= view_top + 2.0 * view;
+            let near = top + height >= from && top <= to;
+            let kept = top + height >= from.min(rest.0) && top <= to.max(rest.1);
+            let in_view = top + height > view_top && top < view_top + view;
+            let gap = if in_view { 0.0 } else if top >= view_top { top - view_top - view } else { top + height - view_top };
             top += height;
+            let block = &mut self.blocks[i];
+            // A page on screen keeps the scale it was shown at while a wider line found on another page shrinks the
+            // rest: its words do not move under the reader. Out of view it takes the new one.
+            block.held = held(block.held.filter(|_| in_view && block.shown.is_some()), widest);
             if near {
-                self.request_sheet(i, ctx, env, set, now);
-                place_block(&mut self.blocks[i], ctx, env, m, set);
+                let held = block.held.filter(|w| *w != widest);
+                let m = held.map_or(*m, |w| super::metrics_for(env.settings, env.colors.muted, self.column, w));
+                self.blocks[i].px_per_em = px(&m);
+                wanted.push((draw_order(gap, lead), i, px(&m)));
+                place_block(&mut self.blocks[i], ctx, env, &m, set);
+            } else if !kept {
+                // Gone from near the view (with the lead or without) before its sheet was drawn: not drawn after all.
+                block.cancel_job();
+            }
+        }
+        if may_draw {
+            wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, i, px) in wanted {
+                self.request_sheet(i, ctx, env, set, now, px);
             }
         }
 
@@ -212,8 +339,52 @@ impl Reader {
         }
     }
 
+    /// Show the pages that are ready to be shown: laid out, with their sheet (or none to come). Those in view
+    /// appear together, once the scale they share has settled (`stable`), so none is shown at a size about to
+    /// change; when none is in view yet (the view opened, or a jump), also once the pages near it being drawn are,
+    /// as they may change the scale too. Each fades in from when it is shown (see `fade_in`). The last page, while
+    /// more verses are coming (`growing`), is not shown: its next words would change its last lines.
+    pub(super) fn reveal(&mut self, now: f64, view: f32, stable: bool, growing: bool) {
+        if !stable {
+            return;
+        }
+        let view_top = self.scroll - self.top_height;
+        let (from, to) = near(view_top, view, self.pace.lead(view));
+        let (mut top, mut in_view, mut waiting, mut seen, mut drawing) = (0.0, Vec::new(), false, false, false);
+        let last = self.blocks.len().saturating_sub(1);
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            let (block_top, bottom) = (top, top + block.height);
+            top = bottom;
+            let visible = bottom > view_top && block_top < view_top + view;
+            if block.shown.is_some() {
+                seen |= visible;
+                continue;
+            }
+            if growing && i == last {
+                continue;
+            }
+            // (Its sheet of the size wanted: one of another size, the scale having changed, is about to be drawn
+            // again, its words a hair off from where they will be.)
+            let drawn = block.sheet.as_ref().is_some_and(|s| s.spec.px_per_em == block.px_per_em);
+            let ready = block.placed.is_some() && (drawn || block.bare);
+            if visible {
+                in_view.push(i);
+                waiting |= !ready;
+            } else if ready {
+                block.shown = Some(now);
+            } else {
+                drawing |= block.job.is_some() && bottom >= from && block_top <= to;
+            }
+        }
+        if !waiting && (seen || !drawing) {
+            for i in in_view {
+                self.blocks[i].shown = Some(now);
+            }
+        }
+    }
+
     /// Start drawing block `i`'s sheet if the one it has isn't what is wanted now.
-    fn request_sheet(&mut self, i: usize, ctx: &egui::Context, env: &mut Env<'_>, set: FontSet, now: f64) {
+    fn request_sheet(&mut self, i: usize, ctx: &egui::Context, env: &mut Env<'_>, set: FontSet, now: f64, px_per_em: f32) {
         let block = &mut self.blocks[i];
         // A page font is let go once its page's sheet is drawn with it (see `release_far`), and had
         // again only to draw that sheet anew: until then the sheet counts it as there.
@@ -221,17 +392,20 @@ impl Reader {
         let wanted = [block.page.page, block.has_bismillah().then_some(1)];
         let mut fonts = [None, None];
         let mut there = [false; 2];
+        let mut pending = false;
         for k in 0..2 {
             let Some(page) = wanted[k] else { continue };
             let kept = had[k] && !env.fonts.page_failed(set, page);
             fonts[k] = if kept { env.fonts.loaded_page(set, page) } else { env.fonts.page(set, page) };
             there[k] = fonts[k].is_some() || kept;
+            pending |= !there[k] && env.fonts.page_loading(set, page);
         }
         let fallback = env.fonts.fallback();
         let has_banner = block.page.items.iter().any(|i| matches!(i, Item::SurahHeader { .. }));
         let ornaments = if has_banner { env.fonts.ornaments() } else { None };
+        pending |= env.fonts.loading(fallback.is_none(), has_banner && ornaments.is_none());
         let spec = Spec {
-            px_per_em: self.px_per_em,
+            px_per_em,
             // A single-colour font has no palettes: the theme tints it when drawn.
             palette: if set.coloured() { env.colors.glyphs } else { Palette::Light },
             set,
@@ -240,14 +414,22 @@ impl Reader {
             // (A single-colour font has nothing to make more vivid.)
             glow: if set.coloured() && env.settings.pointer.enabled { env.settings.pointer.glow.min(10) } else { 0 },
         };
+        // No font at all, and none on its way: the page is shown without a sheet, its words as marked boxes.
+        block.bare = !spec.fonts.contains(&true) && !pending;
         if !spec.fonts.contains(&true) || spec.px_per_em <= 0.0 {
-            return; // nothing to draw with yet: placeholders
+            return; // nothing to draw with (yet)
         }
         if block.sheet.as_ref().is_some_and(|s| s.spec == spec) || block.drawing(&spec) {
             return;
         }
-        // While the size keeps changing (a window being resized), the sheet it has is scaled.
-        if block.sheet.as_ref().is_some_and(|s| s.spec.same_but_size(&spec)) && now - self.px_changed < RESIZE_SETTLE {
+        // A font on its way (2-3 ms from the disk cache, longer from the network) is waited for, the page left as it
+        // is meanwhile: drawn without it, its words would change shape and place when it came.
+        if let Some(left) = font_wait(pending, &mut block.font_wait, now) {
+            ctx.request_repaint_after_secs(left as f32);
+            return;
+        }
+        // While the size keeps changing (a window being resized), the sheet a page shown has is scaled.
+        if block.shown.is_some() && block.sheet.as_ref().is_some_and(|s| s.spec.same_but_size(&spec)) && now - self.px_changed < RESIZE_SETTLE {
             ctx.request_repaint_after_secs(RESIZE_SETTLE as f32);
             return;
         }
@@ -311,18 +493,21 @@ impl Reader {
     }
 
     /// Free the sheets, placements and fonts of pages far from the viewport: a
-    /// quarter of a view outside what `place_near` keeps drawn, so a page
+    /// quarter of a view outside what `place_near` keeps drawn (see `near`), so a page
     /// scrolled back to is drawn again (a few ms on a worker) rather than kept.
     /// A page font goes as soon as its sheet is drawn with it.
     pub(super) fn release_far(&mut self, env: &mut Env<'_>, view: f32) {
         let view_top = self.scroll - self.top_height;
+        // (Both with the lead and without, so a page is not let go and drawn again as the speed changes.)
+        let (lead, rest) = (near(view_top, view, self.pace.lead(view)), near(view_top, view, 0.0));
+        let (from, to) = (lead.0.min(rest.0), lead.1.max(rest.1));
         let set = FontSet::of(env.settings.mushaf_font);
         // Page 1's font (a few dozen kB) draws every Bismillah line and the voice pointer's preview: kept.
         let mut keep: Vec<u16> = vec![1];
         let mut top = 0.0;
         for block in &mut self.blocks {
             let bottom = top + block.height;
-            if bottom < view_top - 1.25 * view || top > view_top + 2.25 * view {
+            if bottom < from - 0.25 * view || top > to + 0.25 * view {
                 block.release();
             } else if block.job.is_some() || !block.sheet.as_ref().is_some_and(|s| s.spec.set == set && s.spec.fonts[0]) {
                 // Its font is still to be drawn with; once in the sheet it is let go.

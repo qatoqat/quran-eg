@@ -471,11 +471,11 @@ pub fn centered_text(ui: &Ui, center: egui::Pos2, text: &str, size: f32, color: 
 }
 
 /// A thin vertical scroll bar at the right edge of `area`. Returns the new
-/// offset while it is being dragged.
-pub fn scroll_bar(ui: &mut Ui, colors: &Colors, area: Rect, offset: f32, content: f32) -> Option<f32> {
+/// offset while it is being dragged, and where its thumb is (none when all fits).
+pub fn scroll_bar(ui: &mut Ui, colors: &Colors, area: Rect, offset: f32, content: f32) -> (Option<f32>, Option<Rect>) {
     let view = area.height();
     if content <= view + 1.0 {
-        return None;
+        return (None, None);
     }
     let track = Rect::from_min_max(pos2(area.right() - 10.0, area.top()), area.max);
     let thumb_height = (view * view / content).clamp(32.0, view);
@@ -487,13 +487,12 @@ pub fn scroll_bar(ui: &mut Ui, colors: &Colors, area: Rect, offset: f32, content
     let hot = response.hovered() || response.dragged();
     let color = if hot { colors.muted } else { Colors::faint(colors.muted, 0.45) };
     ui.painter().rect_filled(thumb, CornerRadius::same(3), color);
-    let pointer = response.interact_pointer_pos()?;
-    if response.dragged() || response.clicked() {
+    let dragged = response.interact_pointer_pos().filter(|_| response.dragged() || response.clicked()).map(|pointer| {
         // The thumb's middle follows the pointer.
         let t = ((pointer.y - track.top() - thumb_height / 2.0) / travel.max(1.0)).clamp(0.0, 1.0);
-        return Some(t * max_offset);
-    }
-    None
+        t * max_offset
+    });
+    (dragged, Some(thumb))
 }
 
 /// A tooltip, dark in every theme, centred on `anchor`: under it if `below`,

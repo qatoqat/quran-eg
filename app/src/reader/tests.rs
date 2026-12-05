@@ -58,6 +58,16 @@ impl Bench {
         let settings = Settings::default();
         let colors = Colors::of(&settings, false);
         let mut fonts = FontStore::new(&ctx, Vec::new(), None);
+        // Every font is asked for and has failed before the first frame: pages wait for no font on its way.
+        let set = quran_core::fonts::FontSet::of(settings.mushaf_font);
+        let _ = (fonts.fallback(), fonts.ornaments(), (1..=8).map(|page| fonts.page(set, page)).count());
+        for _ in 0..1000 {
+            fonts.poll();
+            if !fonts.loading(true, true) && (1..=8).all(|page| !fonts.page_loading(set, page)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         // Nothing listens here: a request that slipped through would fail at once.
         let client = Client::new("http://127.0.0.1:9");
         let total = verses.len() as u32;
@@ -342,7 +352,8 @@ fn memorizing_hides_the_ayahs_words_in_their_places_and_lays_out_nothing_again()
     let mut bench = Bench::new(sixty_verses());
     bench.settings.show_page_translation = true;
     bench.reader.scroll = 700.0;
-    bench.frames(8);
+    // (Its pages fade in over FADE_IN: frames of 1/60 s.)
+    bench.frames(14);
     let em = bench.reader.metrics_now(&bench.settings, &bench.colors).em;
     let before = bench.layout();
     let shown = bench.frame(Vec::new());
@@ -516,4 +527,206 @@ fn the_flashlight_holds_while_the_page_scrolls_under_a_resting_mouse() {
     bench.frame(vec![egui::Event::PointerMoved(below.1.center())]);
     bench.frames(40);
     assert!(lit(&bench, below.0) == 1.0 && lit(&bench, third.0) == 0.0);
+}
+
+#[test]
+fn a_sheet_waits_a_while_for_a_font_on_its_way() {
+    use super::scroll::font_wait;
+    let mut since = None;
+    assert_eq!(font_wait(false, &mut since, 1.0), None, "nothing on its way: drawn now");
+    assert_eq!(font_wait(true, &mut since, 2.0), Some(super::FONT_WAIT));
+    assert_eq!(since, Some(2.0));
+    assert!(font_wait(true, &mut since, 2.5).is_some_and(|left| (left - (super::FONT_WAIT - 0.5)).abs() < 1e-9));
+    assert_eq!(font_wait(true, &mut since, 2.0 + super::FONT_WAIT), None, "waited long enough: drawn without it");
+    // The font came: the next wait starts over.
+    assert_eq!(font_wait(false, &mut since, 9.0), None);
+    assert_eq!(since, None);
+    assert_eq!(font_wait(true, &mut since, 10.0), Some(super::FONT_WAIT));
+}
+
+#[test]
+fn pages_flying_past_are_not_drawn_until_the_view_slows_down() {
+    use super::scroll::{Pace, draw_order, near};
+    let (frame, limit) = (1.0 / 60.0, 8000.0);
+    let mut pace = Pace::default();
+    let mut travel = 0.0;
+    // Reading speed (600 points a second, an autoscroll): drawn every frame, drawn ahead below.
+    for k in 0..60 {
+        travel += 10.0;
+        assert!(pace.update(k as f64 * frame, travel, limit));
+    }
+    assert!(pace.wait(1.0).is_none());
+    let lead = pace.lead(800.0);
+    assert!((lead - 180.0).abs() < 5.0, "{lead}");
+    assert_eq!(near(1000.0, 800.0, lead), (200.0 + lead, 2600.0 + lead), "a view above and two below, moved on");
+    // Frames coming unevenly (one at once after another, the steps as even as ever): still reading speed.
+    let mut now = 59.0 * frame;
+    for k in 0..60 {
+        now += if k % 2 == 0 { 0.0005 } else { 2.0 * frame - 0.0005 };
+        travel += 10.0;
+        assert!(pace.update(now, travel, limit), "frame {k}");
+    }
+    // A fling (12000 points a second): nothing drawn while it lasts (once measured, a few frames in)...
+    for k in 0..30 {
+        now += frame;
+        travel += 200.0;
+        assert!(!pace.update(now, travel, limit) || k < 3, "frame {k}");
+    }
+    assert_eq!(pace.lead(800.0), 400.0, "at most half a view ahead");
+    // ...nor until it has settled a moment, the view at rest; then drawn.
+    let stopped = now;
+    now += frame;
+    assert!(!pace.update(now, travel, limit));
+    assert!(pace.wait(now).is_some_and(|w| w > 0.0 && w <= 0.12));
+    now = stopped + 0.13;
+    assert!(pace.update(now, travel, limit) && pace.wait(now).is_none());
+    assert!(pace.lead(800.0).abs() < 50.0, "at rest, no lead");
+    // A jump (the scroll bar clicked, a key) counts as flying past.
+    now += frame;
+    travel -= 5000.0;
+    assert!(!pace.update(now, travel, limit));
+    // Drawn first: the pages in view, then those the way the view goes, then the others.
+    let mut gaps = [300.0, 0.0, -100.0, 900.0, -50.0];
+    gaps.sort_by(|a, b| draw_order(*a, 10.0).total_cmp(&draw_order(*b, 10.0)));
+    assert_eq!(gaps, [0.0, -50.0, -100.0, 300.0, 900.0]);
+    // (Going up, those above count as ahead.)
+    gaps.sort_by(|a, b| draw_order(*a, -10.0).total_cmp(&draw_order(*b, -10.0)));
+    assert_eq!(gaps, [0.0, -50.0, -100.0, 300.0, 900.0]);
+    let mut gaps = [200.0, -300.0];
+    gaps.sort_by(|a, b| draw_order(*a, -10.0).total_cmp(&draw_order(*b, -10.0)));
+    assert_eq!(gaps, [-300.0, 200.0]);
+}
+
+#[test]
+fn a_page_on_screen_keeps_its_scale_while_a_wider_line_elsewhere_shrinks_the_rest() {
+    use super::scroll::held;
+    // Not on screen: the widest line known.
+    assert_eq!(held(None, Some(900.0)), Some(Some(900.0)));
+    assert_eq!(held(None, None), Some(None));
+    // On screen: what it was shown with, while the widest only grows...
+    assert_eq!(held(Some(Some(900.0)), Some(950.0)), Some(Some(900.0)));
+    assert_eq!(held(Some(None), Some(950.0)), Some(None));
+    // ...but not once it is measured anew (the settings changed, the widest forgotten): then the new one.
+    assert_eq!(held(Some(Some(900.0)), None), Some(None));
+    assert_eq!(held(Some(Some(900.0)), Some(800.0)), Some(Some(800.0)));
+}
+
+#[test]
+fn pages_in_view_are_shown_together_once_each_is_drawn_and_fade_in() {
+    let mut bench = Bench::new(sixty_verses());
+    bench.frames(2);
+    // The end of the first page and the start of the second in view, each laid out.
+    bench.reader.scroll = bench.reader.top_height + bench.reader.blocks[0].height - 300.0;
+    bench.frames(2);
+    assert!(bench.reader.blocks[..2].iter().all(|b| b.placed.is_some() && b.bare && b.shown.is_some()), "no font can come: shown bare");
+    let view = 1200.0;
+    for block in &mut bench.reader.blocks {
+        (block.shown, block.bare) = (None, false);
+    }
+    // The first is ready, the second still waits for its sheet: neither is shown.
+    bench.reader.blocks[0].bare = true;
+    bench.reader.reveal(1.0, view, true, false);
+    assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
+    // Both ready, but the scale they share still changing: not yet.
+    bench.reader.blocks[1].bare = true;
+    bench.reader.reveal(1.1, view, false, false);
+    assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
+    // Nothing in view shown yet: the page below, being drawn, may change the scale too: waited for.
+    let spec = super::blocks::Spec {
+        px_per_em: 50.0,
+        palette: crate::glyphs::Palette::Light,
+        set: quran_core::fonts::FontSet::V4Colr,
+        fonts: [true; 4],
+        content: 0,
+        glow: 0,
+    };
+    bench.reader.blocks[2].job = Some((spec.clone(), Default::default()));
+    bench.reader.reveal(1.15, view, true, false);
+    assert!(bench.reader.blocks.iter().all(|b| b.shown.is_none()));
+    bench.reader.blocks[2].job = None;
+    bench.reader.reveal(1.2, view, true, false);
+    assert_eq!(bench.reader.blocks.iter().map(|b| b.shown).collect::<Vec<_>>()[..2], [Some(1.2), Some(1.2)]);
+    // A page out of view is shown as soon as it is ready, whatever those in view wait for.
+    let far = bench.reader.blocks.len() - 1;
+    bench.reader.blocks[0].shown = None;
+    bench.reader.blocks[0].bare = false;
+    let placed = bench.reader.blocks[1].placed.take();
+    let block = &mut bench.reader.blocks[far];
+    (block.bare, block.placed) = (true, placed);
+    // (But not the last page while more verses are coming: they would change its last lines.)
+    bench.reader.reveal(1.9, view, true, true);
+    assert_eq!((bench.reader.blocks[0].shown, bench.reader.blocks[far].shown), (None, None));
+    bench.reader.reveal(2.0, view, true, false);
+    assert_eq!((bench.reader.blocks[0].shown, bench.reader.blocks[far].shown), (None, Some(2.0)));
+
+    // A sheet drawn at a size no longer wanted (the scale changed meanwhile) is about to be drawn again: not shown
+    // with it; with one of the size wanted, shown.
+    let sheet = |px_per_em| super::blocks::LoadedSheet {
+        spec: super::blocks::Spec { px_per_em, ..spec.clone() },
+        texture: bench.ctx.load_texture("sheet", egui::ColorImage::filled([1, 1], egui::Color32::WHITE), Default::default()),
+        vivid: None,
+        sprites: Default::default(),
+        metrics: None,
+        failed_glyphs: Vec::new(),
+        version: 1,
+    };
+    let block = &mut bench.reader.blocks[0];
+    (block.bare, block.px_per_em, block.sheet) = (false, 57.0, Some(sheet(58.5)));
+    bench.reader.reveal(3.0, view, true, false);
+    assert_eq!(bench.reader.blocks[0].shown, None);
+    bench.reader.blocks[0].sheet = Some(sheet(57.0));
+    bench.reader.reveal(3.1, view, true, false);
+    assert_eq!(bench.reader.blocks[0].shown, Some(3.1));
+
+    // Fading in: from nothing to whole over FADE_IN, fast at first.
+    assert_eq!((super::fade_in(0.0), super::fade_in(super::FADE_IN), super::fade_in(9.0)), (0.0, 1.0, 1.0));
+    assert!(super::fade_in(super::FADE_IN / 2.0) > 0.75);
+}
+
+#[test]
+fn while_scrolling_a_bubble_by_the_scroll_bar_says_where_the_view_is() {
+    use super::chrome::{Bubble, where_text};
+    use quran_core::view::Position;
+    let chapter: quran_core::api::Chapter = serde_json::from_value(json!({
+        "id": 2, "revelation_place": "madinah", "revelation_order": 87, "bismillah_pre": true,
+        "name_simple": "Al-Baqarah", "name_complex": "Al-Baqarah", "name_arabic": "البقرة",
+        "verses_count": 286, "translated_name": { "name": "The Cow" }
+    }))
+    .unwrap();
+    let juz = |n: u8, range: &str| -> quran_core::api::Juz {
+        serde_json::from_value(json!({ "id": n, "juz_number": n, "verse_mapping": { "2": range } })).unwrap()
+    };
+    let at = Position { at: WordRef { chapter: 2, verse: 150, word: 3 }, page: 23, top: false };
+    assert_eq!(where_text(&at, &[chapter], &[juz(1, "1-141"), juz(2, "142-252")]), "Page 23 · Al-Baqarah · Juz 2");
+    // What is not known yet is left out (the surah by its number).
+    assert_eq!(where_text(&Position { page: 0, ..at }, &[], &[]), "Surah 2");
+
+    // Fading in as the scrolling starts, whole while it goes on, gone a moment after it stops.
+    let (since, moved) = (10.0, 12.0);
+    assert_eq!(Bubble::opacity(since, since, since), 0.0);
+    assert!(Bubble::opacity(since, since, since + 0.06) > 0.4);
+    assert_eq!(Bubble::opacity(since, moved, moved), 1.0);
+    assert_eq!(Bubble::opacity(since, moved, moved + 0.6), 1.0, "still there just after");
+    assert!((0.0..1.0).contains(&Bubble::opacity(since, moved, moved + 0.8)));
+    assert_eq!(Bubble::opacity(since, moved, moved + 1.0), 0.0);
+    // Never shown before the reader scrolls.
+    assert_eq!(Bubble::opacity(f64::NEG_INFINITY, f64::NEG_INFINITY, 3.0), 0.0);
+
+    // In a view: the wheel shows it, left of the scroll bar; still, it goes.
+    let mut bench = Bench::new(sixty_verses());
+    bench.frames(3);
+    let bubble = |out: &egui::FullOutput| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Page ") => Some(t.pos),
+            _ => None,
+        })
+    };
+    assert!(bubble(&bench.frame(Vec::new())).is_none());
+    let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel };
+    bench.frame(vec![egui::Event::PointerMoved(Pos2::new(500.0, 400.0)), wheel]);
+    bench.frames(10);
+    let at = bubble(&bench.frame(Vec::new())).expect("shown while scrolling");
+    assert!(at.x < 1000.0 - 10.0 - 20.0 && at.y > 0.0 && at.y < 800.0, "{at:?}");
+    bench.frames(90);
+    assert!(bubble(&bench.frame(Vec::new())).is_none(), "gone a moment after");
 }

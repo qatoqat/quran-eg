@@ -60,6 +60,11 @@ pub const LOOSE_GAP: f32 = 0.1;
 const MAX_PX_PER_EM: f32 = 192.0;
 /// A sheet is redrawn at a new size once the size has stayed put this long.
 const RESIZE_SETTLE: f64 = 0.15;
+/// How long a page takes to fade in once it is shown.
+const FADE_IN: f64 = 0.15;
+/// How long a page's sheet waits for a font still on its way (a page font, the fallback text font, the banner's
+/// ornaments) before it is drawn without it: drawn sooner, its words would change shape and place when the font came.
+const FONT_WAIT: f64 = 1.5;
 
 /// What a view needs from the app.
 pub struct Env<'a> {
@@ -110,6 +115,12 @@ fn metrics_for(s: &Settings, muted: egui::Color32, column: f32, widest: Option<f
         tooltip,
         muted,
     }
+}
+
+/// How opaque a page is `since` seconds after it was shown: fading in over [`FADE_IN`], fast then slower (ease-out).
+fn fade_in(since: f64) -> f32 {
+    let t = (since / FADE_IN).clamp(0.0, 1.0) as f32;
+    1.0 - (1.0 - t).powi(3)
 }
 
 type Fetched = (u64, u32, Result<VersesResponse, String>);
@@ -166,6 +177,13 @@ pub struct Reader {
     seen_height: f32,
     /// Memorizing: what it hides, and the words clicked to show them.
     veil: hifz::Veil,
+    /// How far the reader has moved the view, all told (wheel, keys, the scroll bar, the autoscroll), down positive;
+    /// not what moves it to keep a line in place, nor a position gone to.
+    travel: f32,
+    /// How fast that is.
+    pace: scroll::Pace,
+    /// Beside the scroll bar while the reader scrolls: where the view is.
+    bubble: chrome::Bubble,
 }
 
 impl Reader {
@@ -290,6 +308,9 @@ impl Reader {
             quiet: false,
             seen_height: 0.0,
             veil: hifz::Veil::default(),
+            travel: 0.0,
+            pace: scroll::Pace::default(),
+            bubble: chrome::Bubble::default(),
         }
     }
 
@@ -474,7 +495,9 @@ impl Reader {
 
         self.open_pending(&ctx, env, &metrics);
         if !self.quiet {
+            let before = self.scroll;
             self.scroll_input(ui, area);
+            self.travel += self.scroll - before;
         }
         self.place_near(&ctx, env, &metrics, view);
         let pages: f32 = self.blocks.iter().map(|b| b.height).sum();
@@ -482,12 +505,17 @@ impl Reader {
         self.scroll = self.scroll.clamp(0.0, (total - view).max(0.0));
         #[cfg(not(target_arch = "wasm32"))]
         if !self.quiet {
+            let before = self.scroll;
             self.scroll = crate::dev::autoscroll(&ctx, self.scroll, (total - view).max(0.0));
+            self.travel += self.scroll - before;
         }
         // A new scale shows up in the widest line only after placing: go again.
-        if self.metrics(env) != metrics {
+        let stable = self.metrics(env) == metrics;
+        if !stable {
             ctx.request_repaint();
         }
+        let growing = !self.feed.complete() && self.error.is_none();
+        self.reveal(ctx.input(|i| i.time), view, stable, growing);
 
         let mut open = None;
         let space = Space { area, column };
@@ -505,8 +533,13 @@ impl Reader {
             self.veil.input(ui, &pages_area, &self.words, light);
         }
         self.bottom_chrome(ui, env, space, pages_top + pages, &mut open);
-        if let Some(offset) = crate::kit::scroll_bar(ui, env.colors, area, self.scroll, total) {
+        let (dragged, thumb) = crate::kit::scroll_bar(ui, env.colors, area, self.scroll, total);
+        if let Some(offset) = dragged {
+            self.travel += offset - self.scroll;
             (self.scroll, self.touched) = (offset, true);
+        }
+        if !self.quiet {
+            self.where_bubble(&ctx, env, thumb, area);
         }
 
         self.track_position(&metrics);
@@ -516,7 +549,8 @@ impl Reader {
         }
         self.report(&ctx, env);
         // Load the next verses before the reader reaches the end of what is there.
-        if self.scroll + view * 2.5 > total && self.error.is_none() && self.pending.is_none() {
+        // (Scrolling fast, as far ahead again as the view goes in three seconds.)
+        if self.scroll + view * 2.5 + self.pace.ahead(3.0) > total && self.error.is_none() && self.pending.is_none() {
             self.load_more(&ctx, env.client);
         }
         open
@@ -534,13 +568,14 @@ impl Reader {
         let Space { area, column } = space;
         let painter = ui.painter_at(area);
         let hover = ui.rect_contains_pointer(area).then(|| ui.input(|i| i.pointer.hover_pos())).flatten();
-        let shade = self.veil.shade(ui.input(|i| i.time));
+        let now = ui.input(|i| i.time);
+        let shade = self.veil.shade(now);
         // Memorizing hides the translations where they are: laid out as ever, drawn faded or not at all (untouchable).
         let notes = shade.map_or(1.0, |s| s.notes());
-        let canvas = paint::Canvas {
-            painter: &painter,
+        let mut canvas = paint::Canvas {
+            painter: painter.clone(),
             colors: env.colors,
-            metrics,
+            metrics: *metrics,
             chapters: env.chapters,
             pixels_per_point: ui.ctx().pixels_per_point(),
             clip: area,
@@ -553,7 +588,6 @@ impl Reader {
             shade,
             separators: env.settings.line_separators,
         };
-        let left = (column.center().x - metrics.line_width / 2.0).round();
         let translations = env.settings.page_translations();
         let mut shift = 0.0;
         let mut y = pages_top;
@@ -562,6 +596,15 @@ impl Reader {
             y += self.blocks[i].height;
             let block = &self.blocks[i];
             let Some(placed) = block.placed.as_ref().filter(|_| top < area.bottom() && y > area.top()) else { continue };
+            // A page not shown yet is not painted: the background, until it fades in.
+            let Some(shown) = block.shown else { continue };
+            let opacity = fade_in(now - shown);
+            if opacity < 1.0 {
+                ui.ctx().request_repaint();
+            }
+            canvas.painter.set_opacity(opacity);
+            canvas.metrics = placed.metrics;
+            let left = (column.center().x - placed.metrics.line_width / 2.0).round();
             let pill = canvas.page(pos2(left, top), block, placed);
             // The page number opens the page on its own.
             if let Some(page) = block.page.page.filter(|p| pill.intersects(area) && self.view != View::Page(*p)) {
@@ -582,7 +625,7 @@ impl Reader {
             let builder = egui::UiBuilder::new().max_rect(rect).id_salt(("translations", block.key));
             let builder = if notes <= 0.0 { builder.invisible() } else { builder };
             let mut child = ui.new_child(builder.layout(egui::Layout::top_down(egui::Align::Min)));
-            child.multiply_opacity(notes);
+            child.multiply_opacity(notes * opacity);
             child.set_clip_rect(area);
             if let Some(to) = verses::show(&mut child, env, &mut self.notes, &list) {
                 *open = Some(to);
